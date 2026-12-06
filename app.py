@@ -118,11 +118,16 @@ def india_members(name):
     hit = _lists.get(name)
     if hit and time.time() - hit[0] < 6 * 3600:
         return hit[1]
-    r = S.get(f"https://nsearchives.nseindia.com/content/indices/ind_{INDIA[name]}list.csv", timeout=15)
-    r.raise_for_status()
-    import csv, io
-    rows = [(x["Symbol"].strip() + ".NS", x["Company Name"].strip(), x.get("Industry", "").strip())
-            for x in csv.DictReader(io.StringIO(r.text)) if x.get("Symbol")]
+    try:
+        r = S.get(f"https://nsearchives.nseindia.com/content/indices/ind_{INDIA[name]}list.csv", timeout=15)
+        r.raise_for_status()
+        import csv, io
+        rows = [(x["Symbol"].strip() + ".NS", x["Company Name"].strip(), x.get("Industry", "").strip())
+                for x in csv.DictReader(io.StringIO(r.text)) if x.get("Symbol")]
+    except Exception:  # NSE blocks some cloud IPs: fall back to the bundled snapshot
+        import json, os
+        snap = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "nse_lists.json"), encoding="utf8"))
+        rows = [tuple(x) for x in snap[name]]
     _lists[name] = (time.time(), rows)
     return rows
 
