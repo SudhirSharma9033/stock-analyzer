@@ -87,7 +87,7 @@ def register(app):
         if (e := admin_only()): return e
         j = request.get_json(silent=True) or {}; n = str(j.get("username", "")).strip().lower(); pw = str(j.get("password", ""))
         r = j.get("role", "user")
-        if not re.fullmatch(r"[a-z0-9_.-]{3,32}", n): return jsonify(error="Username: 3-32 chars, letters/digits/._-"), 400
+        if not re.fullmatch(r"[a-z0-9_.@+-]{3,64}", n): return jsonify(error="Username must be 3-64 characters: letters, digits and . _ - @ + only (no spaces)"), 400
         if n in d["users"]: return jsonify(error="User already exists"), 409
         if len(pw) < 8: return jsonify(error="Password must be at least 8 characters"), 400
         if r not in ("admin", "user"): return jsonify(error="Invalid role"), 400

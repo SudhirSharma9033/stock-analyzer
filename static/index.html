@@ -348,16 +348,16 @@ $("#pw").onclick=async()=>{const o=prompt("Current password:");if(!o)return;cons
  const r=await fetch("/api/change-password",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({old:o,new:n})});const j=await r.json();alert(r.ok?"Password changed.":j.error)};
 
 /* user management (admin) */
-let ME=null;
+let ME=null;const umsg=(m,err,html)=>{const e=$("#umm");e.innerHTML=html?m:esc(m);e.style.cssText=err?"color:#fff;background:#b62324;padding:4px 10px;border-radius:6px;font-weight:600":html?"color:#0d1117;background:#26a69a;padding:4px 10px;border-radius:6px;font-weight:600":""};
 api("/api/me").then(d=>{ME=d;if(d.role=="admin")$("#um").style.display=""}).catch(()=>{});
 async function loadUsers(){try{const u=await api("/api/users");$("#ut").innerHTML='<tr class="mu"><td>User</td><td>Role</td><td>Created</td><td></td></tr>'+u.map(x=>`<tr><td><b>${esc(x.username)}</b>${x.username==ME.user?' <span class="mu">(you)</span>':""}</td><td><span class="badge ${x.role=="admin"?"buy":"neu"}">${x.role}</span></td><td class="mu">${x.created?new Date(x.created*1000).toLocaleDateString():""}</td>
- <td style="text-align:right"><button data-reset="${esc(x.username)}">Reset password</button> ${x.username==ME.user?"":`<button data-del="${esc(x.username)}">Delete</button>`}</td></tr>`).join("")}catch(e){$("#umm").textContent="⚠ "+e.message}}
+ <td style="text-align:right"><button data-reset="${esc(x.username)}">Reset password</button> ${x.username==ME.user?"":`<button data-del="${esc(x.username)}">Delete</button>`}</td></tr>`).join("")}catch(e){umsg("⚠ "+e.message,1)}}
 async function ujson(url,method,body){const r=await fetch(url,{method,headers:{"Content-Type":"application/json"},body:body&&JSON.stringify(body)});const j=await r.json();if(!r.ok)throw new Error(j.error||"Failed");return j}
 $("#um").onclick=()=>{$("#ump").style.display="block";$("#umm").textContent="";loadUsers()};$("#umc").onclick=()=>$("#ump").style.display="none";
 $("#ngen").onclick=()=>{const a="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";const r=crypto.getRandomValues(new Uint32Array(14));$("#np").value=[...r].map(x=>a[x%a.length]).join("")};
-$("#nadd").onclick=async()=>{try{const u=$("#nu").value,p=$("#np").value;await ujson("/api/users","POST",{username:u,password:p,role:$("#nr").value});$("#umm").innerHTML=`Created <b>${esc(u)}</b>. Password to share: <b>${esc(p)}</b> (shown once)`;$("#nu").value=$("#np").value="";loadUsers()}catch(e){$("#umm").textContent="⚠ "+e.message}};
+$("#nadd").onclick=async()=>{try{const u=$("#nu").value,p=$("#np").value;await ujson("/api/users","POST",{username:u,password:p,role:$("#nr").value});umsg(`✔ Created <b>${esc(u.trim().toLowerCase())}</b>. Password to share: <b>${esc(p)}</b> (shown once)`,0,1);$("#nu").value=$("#np").value="";loadUsers()}catch(e){umsg("⚠ "+e.message,1)}};
 $("#ut").onclick=async e=>{const d=e.target.dataset;try{
- if(d.del&&confirm("Delete user "+d.del+"?")){await ujson("/api/users/"+encodeURIComponent(d.del),"DELETE");$("#umm").textContent="Deleted "+d.del;loadUsers()}
- if(d.reset){const p=prompt("New password for "+d.reset+" (min 8):");if(p){await ujson("/api/users/"+encodeURIComponent(d.reset)+"/password","POST",{password:p});$("#umm").textContent="Password reset for "+d.reset}}}catch(x){$("#umm").textContent="⚠ "+x.message}};
+ if(d.del&&confirm("Delete user "+d.del+"?")){await ujson("/api/users/"+encodeURIComponent(d.del),"DELETE");umsg("Deleted "+d.del);loadUsers()}
+ if(d.reset){const p=prompt("New password for "+d.reset+" (min 8):");if(p){await ujson("/api/users/"+encodeURIComponent(d.reset)+"/password","POST",{password:p});umsg("Password reset for "+d.reset)}}}catch(x){umsg("⚠ "+x.message,1)}};
 ui();pick(cur);loop();
 </script></body></html>
