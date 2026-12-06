@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: stock-analyzer
+    runtime: docker
+    plan: free
+    healthCheckPath: /login
+    envVars:
+      - key: ADMIN_PASSWORD
+        sync: false        # you type this in the Render dashboard
+      - key: SECRET_KEY
+        generateValue: true
+      - key: HTTPS_ONLY
+        value: "1"

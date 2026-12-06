@@ -1,0 +1,7 @@
+auth_data.json
+admin_credentials.txt
+__pycache__/
+*.pyc
+sa.log
+start.bat
+.env
