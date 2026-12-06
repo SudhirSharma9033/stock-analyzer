@@ -5,3 +5,9 @@ __pycache__/
 sa.log
 start.bat
 .env
+
+# private notes and local tooling: never publish
+PROJECT_NOTES_PRIVATE.txt
+CLAUDE.md
+deploy_tools/
+*.docx
