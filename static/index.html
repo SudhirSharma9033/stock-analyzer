@@ -69,7 +69,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;border-bottom:1px sol
 </header>
 <div id="rkp" style="display:none;position:fixed;inset:52px 0 0 0;background:var(--bg);z-index:30;padding:12px;overflow:auto">
  <div class="tools" style="margin-bottom:10px"><b style="font-size:16px">Stocks ranked by ROI</b>
-  <select id="rix"></select><select id="rpd"></select><button id="rrf">⟳ Refresh</button><button id="rcl">✕ Close</button><span class="mu" id="rmsg"></span></div>
+  <select id="rix"></select><select id="rpd"></select><select id="rsb"><option value="roi">Sort: ROI</option><option value="val">Sort: most undervalued</option></select><button id="rrf">⟳ Refresh</button><button id="rcl">✕ Close</button><span class="mu" id="rmsg"></span><span class="mu" id="rmsg2"></span></div>
  <table id="rt" style="max-width:1100px"></table></div>
 <div id="skp" style="display:none;position:fixed;inset:52px 0 0 0;background:var(--bg);z-index:30;padding:12px;overflow:auto">
  <div class="tools" style="margin-bottom:6px"><b style="font-size:16px">🎯 Short-term opportunities (aiming ~5% in a day)</b>
@@ -283,13 +283,20 @@ let RK=[];
 (async()=>{const ix=await api("/api/indices");for(const g in ix){const og=document.createElement("optgroup");og.label=g;ix[g].forEach(k=>og.appendChild(new Option(k,k)));$("#rix").appendChild(og)}
  for(const p of["1D","1W","1M","3M","6M","1Y"])$("#rpd").add(new Option("ROI "+p,p));$("#rpd").value="1M"})();
 async function loadRank(fresh){$("#rmsg").textContent="Loading all stocks… (large indices can take ~30-60s)";$("#rt").innerHTML="";
- try{const d=await api("/api/index?name="+encodeURIComponent($("#rix").value)+(fresh?"&fresh=1":""));RK=d.items;$("#rmsg").textContent=`${RK.length} of ${d.total} stocks loaded · ${new Date().toLocaleTimeString()}`;renderRank()}catch(e){$("#rmsg").textContent="⚠ "+e.message}}
-function renderRank(){const p=$("#rpd").value;const L=RK.filter(x=>x.rois[p]!=null).sort((a,b)=>b.rois[p]-a.rois[p]);const mx=Math.max(...L.map(x=>Math.abs(x.rois[p])),1);
- $("#rt").innerHTML='<tr class="mu"><td>#</td><td>Symbol</td><td>Name</td><td>Sector</td><td style="text-align:right">Price</td><td style="text-align:right">ROI '+p+'</td><td style="width:200px"></td></tr>'+
+ try{const d=await api("/api/index?name="+encodeURIComponent($("#rix").value)+(fresh?"&fresh=1":""));RK=d.items;$("#rmsg").textContent=`${RK.length} of ${d.total} stocks loaded · ${new Date().toLocaleTimeString()}`;renderRank();loadVals()}catch(e){$("#rmsg").textContent="⚠ "+e.message}}
+let RV={};
+function renderRank(){const p=$("#rpd").value,sv=$("#rsb").value=="val";let L=RK.filter(x=>x.rois[p]!=null);
+ L=sv?L.filter(x=>RV[x.symbol]&&RV[x.symbol].gap!=null).sort((a,b)=>RV[b.symbol].gap-RV[a.symbol].gap):L.sort((a,b)=>b.rois[p]-a.rois[p]);const mx=Math.max(...L.map(x=>Math.abs(x.rois[p])),1);
+ const vc=s=>{const v=RV[s];if(!v)return'<td class="mu" style="text-align:right">…</td>'.repeat(3);if(v.gap==null)return'<td class="mu" style="text-align:right">n/a</td>'.repeat(3);
+  return`<td style="text-align:right">${f(v.intrinsic)} <span class="${cls(v.iv_pct)}">${v.iv_pct>=0?"+":""}${f(v.iv_pct,0)}%</span></td><td style="text-align:right">${f(v.extrinsic)} <span class="${cls(v.ev_pct)}">${v.ev_pct>=0?"+":""}${f(v.ev_pct,0)}%</span></td><td style="text-align:right"><span class="badge ${v.verdict=="Undervalued"?"buy":v.verdict=="Overvalued"?"sell":"neu"}">${v.verdict}</span></td>`};
+ $("#rmsg2").textContent=sv&&!L.length?"Valuation still loading…":"";
+ $("#rt").innerHTML='<tr class="mu"><td>#</td><td>Symbol</td><td>Name</td><td>Sector</td><td style="text-align:right">Price</td><td style="text-align:right">ROI '+p+'</td><td style="width:140px"></td><td style="text-align:right" title="Intrinsic value: DCF + Graham growth from the own earnings of the company">Intrinsic</td><td style="text-align:right" title="Extrinsic value: market-multiple value + analyst target">Extrinsic</td><td style="text-align:right">Valuation</td></tr>'+
  L.map((x,i)=>{const r=x.rois[p];return `<tr class="rrow" data-s="${x.symbol}" style="cursor:pointer"><td class="mu">${i+1}</td><td><b>${x.symbol}</b></td><td class="mu">${x.name}</td><td class="mu" style="font-size:11px">${x.industry||""}</td><td style="text-align:right">${f(x.price)}</td><td style="text-align:right" class="${cls(r)}">${r>=0?"+":""}${f(r)}%</td>
- <td><div style="height:8px;border-radius:4px;background:${r>=0?"var(--g)":"var(--r)"};width:${Math.abs(r)/mx*100}%"></div></td></tr>`}).join("")}
+ <td><div style="height:8px;border-radius:4px;background:${r>=0?"var(--g)":"var(--r)"};width:${Math.abs(r)/mx*100}%"></div></td>${vc(x.symbol)}</tr>`}).join("")}
+async function loadVals(){const need=RK.map(x=>x.symbol).filter(s=>!RV[s]);const tok=loadVals.t=(loadVals.t||0)+1;
+ for(let i=0;i<need.length;i+=50){if(tok!==loadVals.t)return;try{const r=await api("/api/valuation?symbols="+encodeURIComponent(need.slice(i,i+50).join(",")));Object.assign(RV,r);need.slice(i,i+50).forEach(s=>{if(!RV[s])RV[s]={gap:null}})}catch(e){}renderRank()}}
 $("#rk").onclick=()=>{$("#rkp").style.display="block";loadRank()};$("#rcl").onclick=()=>$("#rkp").style.display="none";
-$("#rrf").onclick=()=>loadRank(true);$("#rix").onchange=()=>loadRank();$("#rpd").onchange=renderRank;
+$("#rrf").onclick=()=>loadRank(true);$("#rix").onchange=()=>loadRank();$("#rpd").onchange=renderRank;$("#rsb").onchange=renderRank;
 $("#rt").onclick=e=>{const r=e.target.closest(".rrow");if(r){$("#rkp").style.display="none";pick(r.dataset.s)}};
 document.addEventListener("keydown",e=>{if(e.key=="Escape")$("#rkp").style.display="none"});
 
@@ -312,7 +319,7 @@ document.addEventListener("keydown",e=>{if(e.key=="Escape")$("#skp").style.displ
 /* full analysis */
 const SECN={chart:["📊 Chart analysis","Trend, moving averages, MACD, RSI"],breakout:["🚀 Breakout analysis","20/55-day highs, volume, squeeze, key levels"],news:["📰 News sentiment","Headline keyword model"],
  social:["🐦 Social / Twitter analysis","StockTwits + X (if token set)"],financial:["💰 Financial analysis","Growth, margins, ROE, debt, valuation"],global:["🌍 Global situation","US & world markets, VIX, oil, dollar, yields"],
- domestic:["🏠 Domestic situation","Home market trend, volatility, relative strength"],company:["🏢 Company analysis","Analyst consensus, profile, events"],timeseries:["📈 Time-series analysis","5-year history: trend, Hurst, volatility regime, seasonality, 20-day forecast"]};
+ domestic:["🏠 Domestic situation","Home market trend, volatility, relative strength"],company:["🏢 Company analysis","Analyst consensus, profile, events"],valuation:["⚖️ Valuation: intrinsic vs extrinsic","Intrinsic = DCF from own earnings/cash flow · Extrinsic = market multiple + analyst target"],timeseries:["📈 Time-series analysis","5-year history: trend, Hurst, volatility regime, seasonality, 20-day forecast"]};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function secCard(k,v){const [t,sub]=SECN[k];const pc=Math.round((v.score+1)/2*100);const col=v.na?"var(--m)":v.score>.2?"var(--g)":v.score<-.2?"var(--r)":"var(--y)";
  let x=`<div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:14px">${t}</b><span class="badge" style="background:${col}33;color:${col}">${v.label}${v.na?"":" · "+f(v.score*100,0)}</span></div>
@@ -320,10 +327,13 @@ function secCard(k,v){const [t,sub]=SECN[k];const pc=Math.round((v.score+1)/2*10
  ${v.na?"":`<div style="height:6px;background:var(--b);border-radius:3px;margin-bottom:8px"><div style="height:6px;width:${pc}%;background:${col};border-radius:3px"></div></div>`}
  <ul style="margin:0;padding-left:16px">${v.points.map(p=>`<li>${esc(p)}</li>`).join("")}</ul>`;
  if(v.ts)x+=`<div style="margin-top:8px">${tsChart(v.ts)}<div class="mu" style="font-size:10px">White: last 180 closes · dashed blue: 20-day damped-trend forecast · shaded: 80% range</div>${tsSeason(v.ts)}</div>`;
- if(v.rows)x+=`<table style="margin-top:8px">${v.rows.map(r=>`<tr><td>${r.name}</td><td>${f(r.price)} <span class="${cls(r.d1)}">${r.d1>=0?"+":""}${f(r.d1)}%</span> <span class="mu">· 1M</span> <span class="${cls(r.m1)}">${r.m1>=0?"+":""}${f(r.m1)}%</span></td></tr>`).join("")}</table>`;
+ if(v.rows&&v.val)x+=`<table style="margin-top:8px">${v.rows.map(r=>`<tr><td>${r.name}</td><td style="text-align:right">${f(r.price)} ${r.pct!=null?`<span class="${cls(r.pct)}">${r.pct>=0?"+":""}${f(r.pct,0)}%</span>`:""}</td></tr>`).join("")}</table>`;
+ else if(v.rows)x+=`<table style="margin-top:8px">${v.rows.map(r=>`<tr><td>${r.name}</td><td>${f(r.price)} <span class="${cls(r.d1)}">${r.d1>=0?"+":""}${f(r.d1)}%</span> <span class="mu">· 1M</span> <span class="${cls(r.m1)}">${r.m1>=0?"+":""}${f(r.m1)}%</span></td></tr>`).join("")}</table>`;
  if(v.items&&v.items.length)x+=`<div class="news" style="margin-top:6px">${v.items.slice(0,6).map(i=>`<a href="${i.link}" target="_blank" rel="noopener">${esc(i.title)}<br><small>${esc(i.publisher||"")}${i.score!=null?` · <span class="${cls(i.score)}">${i.score>0?"positive":i.score<0?"negative":"neutral"}</span>`:""}</small></a>`).join("")}</div>`;
  if(v.profile&&(v.profile.about||v.profile.sector))x+=`<div class="mu" style="margin-top:8px;font-size:12px">${esc(v.profile.sector||"")} · ${esc(v.profile.industry||"")}${v.profile.employees?" · "+Number(v.profile.employees).toLocaleString()+" employees":""}<br>${esc(v.profile.about)}${v.profile.about.length>=420?"…":""}</div>`;
  return x+"</div>"}
+function vh(v){if(!v||!v.val)return"";const a=v.val,c=a.verdict=="Undervalued"?"up":a.verdict=="Overvalued"?"dn":"";const g=(n,p)=>n==null?"--":f(n)+` <span class="${cls(p)}">(${p>=0?"+":""}${f(p,0)}%)</span>`;
+ return`<tr><td>Intrinsic value</td><td>${g(a.intrinsic,a.iv_pct)}</td></tr><tr><td>Extrinsic value</td><td>${g(a.extrinsic,a.ev_pct)}</td></tr><tr><td>Valuation</td><td class="${c}"><b>${a.verdict}</b></td></tr>`}
 function tsChart(t){const W=640,H=230,pl=44,pr=8,pt=10,pb=22;const hs=t.hist,cn=t.cone,all=hs.length+cn.length;
  const vals=hs.map(x=>x[1]).concat(cn.map(x=>x[2]),cn.map(x=>x[3]));const mn=Math.min(...vals),mx=Math.max(...vals);
  const X=i=>pl+i*(W-pl-pr)/(all-1),Y=v=>pt+(mx-v)*(H-pt-pb)/(mx-mn||1);const n0=hs.length-1;
@@ -342,12 +352,12 @@ async function runAnalysis(){$("#fap").style.display="block";$("#fat").textConte
    <div><div class="mu">${esc(d.name||d.symbol)}</div><div style="font-size:30px;font-weight:800;color:${col}">${d.recommendation}</div><div class="mu">Composite ${f(d.score,0)} / 100 · confidence ${d.confidence} (how many factors agree)</div></div>
    <div style="flex:1;min-width:280px"><div class="gauge"><i style="left:calc(${(d.score+100)/2}% - 2px)"></i></div><div class="mu" style="display:flex;justify-content:space-between"><span>Sell</span><span>Hold</span><span>Buy</span></div></div></div>
    <table style="margin-top:10px;max-width:640px"><tr><td>Entry zone</td><td>${f(p.entry_zone[0])} – ${f(p.entry_zone[1])} ${cu}</td></tr><tr><td>Stop-loss (2×ATR / support)</td><td class="dn">${f(p.stop)}</td></tr>
-   <tr><td>Target 1 / Target 2</td><td class="up">${f(p.target1)} / ${f(p.target2)}</td></tr><tr><td>Risk : reward (to target 1)</td><td>${p.rr?"1 : "+f(p.rr,1):"--"}</td></tr><tr><td>Horizon</td><td>${p.horizon}</td></tr></table></div>
+   <tr><td>Target 1 / Target 2</td><td class="up">${f(p.target1)} / ${f(p.target2)}</td></tr><tr><td>Risk : reward (to target 1)</td><td>${p.rr?"1 : "+f(p.rr,1):"--"}</td></tr><tr><td>Horizon</td><td>${p.horizon}</td></tr>${vh(d.sections.valuation)}</table></div>
    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:0 12px;margin-bottom:0">
    <div class="card"><h3 class="up">✔ Supporting factors</h3><ul style="margin:0;padding-left:16px">${d.bullish.map(x=>`<li>${esc(x)}</li>`).join("")||"<li class=mu>None strongly bullish</li>"}</ul></div>
    <div class="card"><h3 class="dn">✖ Risk factors</h3><ul style="margin:0;padding-left:16px">${d.bearish.map(x=>`<li>${esc(x)}</li>`).join("")||"<li class=mu>None strongly bearish</li>"}</ul></div></div>
-   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:0 12px">${["chart","timeseries","breakout","news","social","financial","global","domestic","company"].map(k=>secCard(k,d.sections[k])).join("")}</div>
-   <div class="mu" style="font-size:11px;margin:6px 0 30px">Automated, rules-based screen using public data (Yahoo Finance, StockTwits). Sentiment uses a keyword model, not human reading. Weights: chart 20%, financial 17%, company 13%, breakout 11%, time-series 10%, global 9%, domestic 9%, news 7%, social 4% (missing data is excluded and weights re-normalised). This is educational information, not investment advice — verify independently and use a stop-loss.</div>`}
+   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:0 12px">${["chart","valuation","timeseries","breakout","news","social","financial","global","domestic","company"].map(k=>secCard(k,d.sections[k])).join("")}</div>
+   <div class="mu" style="font-size:11px;margin:6px 0 30px">Automated, rules-based screen using public data (Yahoo Finance, StockTwits). Sentiment uses a keyword model, not human reading. Weights: chart 18%, financial 15%, company 12%, breakout 10%, valuation 10%, time-series 9%, global 8%, domestic 8%, news 6%, social 4% (missing data is excluded and weights re-normalised). Valuation: intrinsic = earnings/cash-flow DCF and Graham formula; extrinsic = market multiple (22× India, 20× US forward EPS) and analyst target. These are simple models, so fast-growing or asset-light companies often look overvalued. This is educational information, not investment advice — verify independently and use a stop-loss.</div>`}
  catch(e){$("#fmsg").textContent="⚠ "+e.message}}
 $("#fa").onclick=runAnalysis;$("#fcl").onclick=()=>$("#fap").style.display="none";
 document.addEventListener("keydown",e=>{if(e.key=="Escape")$("#fap").style.display="none"});

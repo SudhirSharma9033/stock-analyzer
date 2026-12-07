@@ -29,6 +29,42 @@ def clamp(x, lo=-1, hi=1): return max(lo, min(hi, x))
 def label(s): return "Bullish" if s > .2 else "Bearish" if s < -.2 else "Neutral"
 def pct(a, b): return (a / b - 1) * 100 if b else 0
 
+
+# ---------------- valuation models (intrinsic vs extrinsic) ----------------
+VAL = {True: {"r": .12, "tg": .05, "Y": 7.2, "pe": 22}, False: {"r": .09, "tg": .03, "Y": 5.0, "pe": 20}}  # India / US assumptions
+def is_india(sym): return sym.endswith((".NS", ".BO")) or sym.startswith("^NSE") or sym.startswith("^BSE")
+def dcf_cash(c0, g, r, tg, n=10):
+    """10-year DCF of a per-share cash stream: growth g fading linearly to tg, then Gordon terminal value."""
+    v = 0; c = c0
+    for t in range(1, n + 1):
+        c *= 1 + g + (tg - g) * (t - 1) / (n - 1); v += c / (1 + r) ** t
+    return v + c * (1 + tg) / (r - tg) / (1 + r) ** n
+def value_models(q, india, target=None, fcf_ps=None):
+    """q = Yahoo quote dict. Returns intrinsic/extrinsic estimates and gaps vs price (percent)."""
+    P = VAL[bool(india)]; px = q.get("regularMarketPrice"); eps = q.get("epsTrailingTwelveMonths"); fe = q.get("epsForward"); bv = q.get("bookValue")
+    out = {"price": px, "intr": {}, "extr": {}}
+    if not px: return out
+    if eps and eps > 0:
+        g = clamp((fe / eps - 1) if fe and fe > 0 else .06, -.05, .15)
+        out["growth"] = g * 100
+        out["intr"]["Earnings DCF (10y, 85% cash conversion)"] = dcf_cash(eps * .85, g, P["r"], P["tg"])
+        out["intr"]["Graham growth formula"] = eps * (8.5 + 2 * max(g, 0) * 100) * 4.4 / P["Y"]
+        if bv and bv > 0: out["floor"] = (22.5 * eps * bv) ** .5
+    if fcf_ps and fcf_ps > 0:
+        g2 = clamp(out.get("growth", 6) / 100, 0, .12)
+        out["intr"]["Free-cash-flow DCF (10y)"] = dcf_cash(fcf_ps, g2, P["r"], P["tg"])
+    base_eps = fe if fe and fe > 0 else eps if eps and eps > 0 else None
+    if base_eps: out["extr"][f"Market multiple ({P['pe']}× forward EPS)"] = base_eps * P["pe"]
+    if target and target > 0: out["extr"]["Analyst consensus target"] = target
+    avg = lambda d: sum(d.values()) / len(d) if d else None
+    out["intrinsic"], out["extrinsic"] = avg(out["intr"]), avg(out["extr"])
+    out["iv_pct"] = pct(out["intrinsic"], px) if out["intrinsic"] else None
+    out["ev_pct"] = pct(out["extrinsic"], px) if out["extrinsic"] else None
+    gaps = [x for x in (out["iv_pct"], out["ev_pct"]) if x is not None]
+    out["gap"] = sum(gaps) / len(gaps) if gaps else None
+    out["verdict"] = None if out["gap"] is None else "Undervalued" if out["gap"] > 15 else "Overvalued" if out["gap"] < -15 else "Fairly valued"
+    return out
+
 def register(app, yget, S):
     crumb = {"v": None, "t": 0}
 
@@ -320,6 +356,49 @@ def register(app, yget, S):
         return {"score": clamp(s), "points": pts, "ts": {"hist": hist, "cone": cone, "months": months, "cur_month": cm, "next_month": nm,
                 "hurst": H, "vol": vol, "vol_pct": vr, "cagr": cagr * 100, "mdd": mdd * 100, "f20": f20, "lo20": lo20, "hi20": hi20, "up_prob": up_prob, "trend_ann": ann, "r2": r2}}
 
+
+    def fund_quotes(syms):
+        out = {}
+        for attempt in (0, 1):
+            r = S.get("https://query1.finance.yahoo.com/v7/finance/quote", params={"symbols": ",".join(syms), "crumb": get_crumb(attempt == 1)}, timeout=12)
+            if r.status_code == 200:
+                for q in r.json()["quoteResponse"]["result"]: out[q["symbol"]] = q
+                return out
+        return out
+
+    vcache = {}
+    @app.route("/api/valuation")
+    def valuation_batch():
+        syms = [x for x in request.args.get("symbols", "").upper().split(",") if x][:60]; res = {}; need = []
+        for x in syms:
+            h = vcache.get(x)
+            if h and time.time() - h[0] < 900: res[x] = h[1]
+            else: need.append(x)
+        if need:
+            try: Q = fund_quotes(need)
+            except Exception as e: return jsonify(error=str(e)), 502
+            for x in need:
+                if x in Q:
+                    m = value_models(Q[x], is_india(x)); r = {k: m.get(k) for k in ("price", "intrinsic", "extrinsic", "iv_pct", "ev_pct", "gap", "verdict")}
+                    vcache[x] = (time.time(), r); res[x] = r
+        return jsonify(res)
+
+    def valuation_section(sym, sm, india):
+        try: q = fund_quotes([sym]).get(sym) or {}
+        except Exception: q = {}
+        fd = sm.get("financialData", {}); raw = lambda k: (fd.get(k) or {}).get("raw") if isinstance(fd.get(k), dict) else fd.get(k)
+        sh = q.get("sharesOutstanding"); fcf = raw("freeCashflow"); fps = fcf / sh if fcf and sh else None
+        m = value_models(q, india, raw("targetMeanPrice"), fps); cu = q.get("currency") or ""
+        if m["gap"] is None: return {"score": 0, "points": ["Not enough earnings / cash-flow data to value this symbol (loss-making, index, ETF or crypto?)"], "na": True}
+        pts = []; rows = [{"name": "Market price", "price": m["price"]}]
+        for k, v in m["intr"].items(): rows.append({"name": "Intrinsic · " + k, "price": v, "pct": pct(v, m["price"])})
+        if m.get("floor"): rows.append({"name": "Graham Number (conservative floor)", "price": m["floor"], "pct": pct(m["floor"], m["price"])})
+        for k, v in m["extr"].items(): rows.append({"name": "Extrinsic · " + k, "price": v, "pct": pct(v, m["price"])})
+        if m["intrinsic"]: pts.append(f"Intrinsic value (from the company's own earnings and cash flow): {m['intrinsic']:,.2f} {cu} — {m['iv_pct']:+.0f}% vs price")
+        if m["extrinsic"]: pts.append(f"Extrinsic value (what the market and analysts imply): {m['extrinsic']:,.2f} {cu} — {m['ev_pct']:+.0f}% vs price")
+        pts.append(f"Verdict: {m['verdict']} (blended gap {m['gap']:+.0f}%). Assumed growth {m.get('growth', 6):.0f}% fading to {VAL[bool(india)]['tg']*100:.0f}%, discount rate {VAL[bool(india)]['r']*100:.0f}%")
+        return {"score": clamp(m["gap"] / 40), "points": pts, "rows": rows, "val": {k: m.get(k) for k in ("price", "intrinsic", "extrinsic", "iv_pct", "ev_pct", "gap", "verdict")}}
+
     @app.route("/api/analysis")
     def analysis():
         sym = request.args.get("symbol", "").upper()
@@ -329,19 +408,20 @@ def register(app, yget, S):
             return jsonify(error=f"No price data for {sym}: {e}"), 502
         if len(C) < 60: return jsonify(error="Not enough history for analysis"), 422
         india = sym.endswith((".NS", ".BO")) or sym.startswith("^NSE") or sym.startswith("^BSE")
-        with ThreadPoolExecutor(7) as ex:
+        with ThreadPoolExecutor(8) as ex:
             f_sm = ex.submit(lambda: summary(sym)); f_news = ex.submit(news_section, sym, meta.get("longName") or meta.get("shortName")); f_soc = ex.submit(social_section, sym)
             f_glob = ex.submit(global_section, india); f_ts = ex.submit(ts_section, sym)
             sm = {}
             try: sm = f_sm.result()
             except Exception: pass
             f_dom = ex.submit(domestic_section, sym, C, india, sm)
+            f_val = ex.submit(valuation_section, sym, sm, india)
             sec = {"chart": chart_section(O, H, L, C, V), "breakout": breakout_section(O, H, L, C, V),
                    "financial": fin_section(sm, C[-1]), "company": company_section(sm, C)}
-            for k, f in (("news", f_news), ("social", f_soc), ("global", f_glob), ("domestic", f_dom), ("timeseries", f_ts)):
+            for k, f in (("news", f_news), ("social", f_soc), ("global", f_glob), ("domestic", f_dom), ("timeseries", f_ts), ("valuation", f_val)):
                 try: sec[k] = f.result()
                 except Exception as e: sec[k] = {"score": 0, "points": [f"unavailable: {e}"], "na": True}
-        W = {"chart": .20, "breakout": .11, "news": .07, "social": .04, "financial": .17, "global": .09, "domestic": .09, "company": .13, "timeseries": .10}
+        W = {"chart": .18, "breakout": .10, "news": .06, "social": .04, "financial": .15, "global": .08, "domestic": .08, "company": .12, "timeseries": .09, "valuation": .10}
         used = {k: w for k, w in W.items() if not sec[k].get("na")}
         tot = sum(used.values()); score = sum(sec[k]["score"] * w for k, w in used.items()) / tot * 100
         for k in sec: sec[k]["label"] = "No data" if sec[k].get("na") else label(sec[k]["score"]); sec[k]["weight"] = W[k]
