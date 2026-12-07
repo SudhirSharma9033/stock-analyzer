@@ -391,13 +391,13 @@ def register(app, yget, S):
     def fund_quotes(syms):
         out = {}
         try:
-            for attempt in (0, 1):
+            for attempt in (() if os.environ.get("FORCE_QS") else (0, 1)):
                 r = S.get("https://query1.finance.yahoo.com/v7/finance/quote", params={"symbols": ",".join(syms), "crumb": get_crumb(attempt == 1)}, timeout=12)
                 if r.status_code == 200:
                     for q in r.json()["quoteResponse"]["result"]: out[q["symbol"]] = q
                     break
         except Exception: pass
-        miss = [x for x in syms if x not in out or not out[x].get("regularMarketPrice")]
+        miss = [x for x in syms if x not in out or not out[x].get("regularMarketPrice") or not (out[x].get("epsTrailingTwelveMonths") or out[x].get("epsForward"))]
         if miss:
             def one(x):
                 try: return x, qs_quote(x)
@@ -411,6 +411,13 @@ def register(app, yget, S):
     @app.route("/api/valuation")
     def valuation_batch():
         syms = [x for x in request.args.get("symbols", "").upper().split(",") if x][:60]; res = {}; need = []
+        if request.args.get("debug") and syms:
+            dbg = {}
+            try: r = S.get("https://query1.finance.yahoo.com/v7/finance/quote", params={"symbols": syms[0], "crumb": get_crumb()}, timeout=12); dbg["v7"] = [r.status_code, r.text[:300]]
+            except Exception as e: dbg["v7"] = repr(e)
+            try: dbg["qs"] = qs_quote(syms[0])
+            except Exception as e: dbg["qs"] = repr(e)
+            return jsonify(dbg)
         for x in syms:
             h = vcache.get(x)
             if h and time.time() - h[0] < 900: res[x] = h[1]
