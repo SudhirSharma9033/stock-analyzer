@@ -1,5 +1,6 @@
 """Login system: hashed admin credential, signed sessions, brute-force lockout."""
-import json, os, re, secrets, time
+import json, os, re, secrets, threading, time
+import requests
 from flask import jsonify, redirect, request, session, send_from_directory
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -23,6 +24,11 @@ def load():
             open(CRED_FILE, "w", encoding="utf8").write(msg)
             print("=" * 50); print("ADMIN CREDENTIALS GENERATED"); print("  username: admin"); print("  password:", pw); print("=" * 50)
     if os.environ.get("SECRET_KEY"): d["secret"] = os.environ["SECRET_KEY"]
+    if os.environ.get("USERS_JSON"):  # persistent users: restored from an environment variable on every boot
+        try:
+            for n, u in json.loads(os.environ["USERS_JSON"]).items():
+                if n != "admin" and isinstance(u, dict) and u.get("hash"): d["users"][n] = {"hash": u["hash"], "role": u.get("role", "user"), "created": u.get("created", time.time())}
+        except Exception as e: print("USERS_JSON ignored:", e)
     if env_pw:  # deployment: the ADMIN_PASSWORD secret always defines the admin login
         d["users"]["admin"] = {**d["users"].get("admin", {}), "hash": generate_password_hash(env_pw), "role": "admin", "created": d["users"].get("admin", {}).get("created", time.time())}
     json.dump(d, open(DATA, "w", encoding="utf8"), indent=1)
@@ -34,7 +40,22 @@ def register(app):
     d = load(); app.secret_key = d["secret"]
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=bool(os.environ.get("HTTPS_ONLY")), PERMANENT_SESSION_LIFETIME=12 * 3600)
     fails = {}
-    save = lambda: json.dump(d, open(DATA, "w", encoding="utf8"), indent=1)
+    timer = {"t": None}
+    def persist():
+        """On Render's free plan files vanish on restart, so users are also written to the USERS_JSON env var
+        through Render's API (needs RENDER_API_KEY + RENDER_SERVICE_ID). Debounced; Render restarts the service to apply it."""
+        key, sid = os.environ.get("RENDER_API_KEY"), os.environ.get("RENDER_SERVICE_ID")
+        if not (key and sid): return False
+        def push():
+            try:
+                val = json.dumps({n: {"hash": u["hash"], "role": u["role"], "created": u.get("created")} for n, u in d["users"].items() if n != "admin"})
+                r = requests.put(f"https://api.render.com/v1/services/{sid}/env-vars/USERS_JSON", headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, json={"value": val}, timeout=20)
+                print("persist users:", r.status_code)
+            except Exception as e: print("persist users failed:", e)
+        if timer["t"]: timer["t"].cancel()
+        timer["t"] = threading.Timer(8, push); timer["t"].daemon = True; timer["t"].start(); return True
+    def save():
+        json.dump(d, open(DATA, "w", encoding="utf8"), indent=1); return persist()
     for n, u in d["users"].items(): u.setdefault("role", "admin" if n == "admin" else "user")
     role = lambda: d["users"].get(session.get("user"), {}).get("role")
     def admin_only():
@@ -91,15 +112,15 @@ def register(app):
         if n in d["users"]: return jsonify(error="User already exists"), 409
         if len(pw) < 8: return jsonify(error="Password must be at least 8 characters"), 400
         if r not in ("admin", "user"): return jsonify(error="Invalid role"), 400
-        d["users"][n] = {"hash": generate_password_hash(pw), "role": r, "created": time.time()}; save()
-        return jsonify(ok=True)
+        d["users"][n] = {"hash": generate_password_hash(pw), "role": r, "created": time.time()}; p = save()
+        return jsonify(ok=True, persisted=p)
 
     @app.route("/api/users/<name>", methods=["DELETE"])
     def users_delete(name):
         if (e := admin_only()): return e
         if name == session["user"]: return jsonify(error="You cannot delete your own account"), 400
         if name not in d["users"]: return jsonify(error="No such user"), 404
-        del d["users"][name]; save(); return jsonify(ok=True)
+        del d["users"][name]; return jsonify(ok=True, persisted=save())
 
     @app.route("/api/users/<name>/password", methods=["POST"])
     def users_reset(name):
@@ -107,4 +128,4 @@ def register(app):
         pw = str((request.get_json(silent=True) or {}).get("password", ""))
         if name not in d["users"]: return jsonify(error="No such user"), 404
         if len(pw) < 8: return jsonify(error="Password must be at least 8 characters"), 400
-        d["users"][name]["hash"] = generate_password_hash(pw); save(); return jsonify(ok=True)
+        d["users"][name]["hash"] = generate_password_hash(pw); return jsonify(ok=True, persisted=save())

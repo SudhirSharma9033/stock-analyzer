@@ -42,7 +42,7 @@ def dcf_cash(c0, g, r, tg, n=10):
 def value_models(q, india, target=None, fcf_ps=None):
     """q = Yahoo quote dict. Returns intrinsic/extrinsic estimates and gaps vs price (percent)."""
     P = VAL[bool(india)]; px = q.get("regularMarketPrice"); eps = q.get("epsTrailingTwelveMonths"); fe = q.get("epsForward"); bv = q.get("bookValue")
-    out = {"price": px, "intr": {}, "extr": {}}
+    out = {"price": px, "intr": {}, "extr": {}, "intrinsic": None, "extrinsic": None, "iv_pct": None, "ev_pct": None, "gap": None, "verdict": None}
     if not px: return out
     if eps and eps > 0:
         g = clamp((fe / eps - 1) if fe and fe > 0 else .06, -.05, .15)
@@ -64,6 +64,24 @@ def value_models(q, india, target=None, fcf_ps=None):
     out["gap"] = sum(gaps) / len(gaps) if gaps else None
     out["verdict"] = None if out["gap"] is None else "Undervalued" if out["gap"] > 15 else "Overvalued" if out["gap"] < -15 else "Fairly valued"
     return out
+
+# ---------------- options Greeks (Black-Scholes) ----------------
+def _ncdf(x): return .5 * (1 + __import__("math").erf(x / 2 ** .5))
+def _npdf(x): m = __import__("math"); return m.exp(-x * x / 2) / (2 * m.pi) ** .5
+def bs(S0, K, T, r, sig, call=True):
+    m = __import__("math"); sq = sig * T ** .5; d1 = (m.log(S0 / K) + (r + sig * sig / 2) * T) / sq; d2 = d1 - sq; disc = m.exp(-r * T)
+    price = S0 * _ncdf(d1) - K * disc * _ncdf(d2) if call else K * disc * _ncdf(-d2) - S0 * _ncdf(-d1)
+    th = -S0 * _npdf(d1) * sig / (2 * T ** .5) - (r * K * disc * _ncdf(d2) if call else -r * K * disc * _ncdf(-d2))
+    return {"price": price, "delta": _ncdf(d1) if call else _ncdf(d1) - 1, "gamma": _npdf(d1) / (S0 * sq), "theta": th / 365,
+            "vega": S0 * _npdf(d1) * T ** .5 / 100, "rho": (K * T * disc * _ncdf(d2) if call else -K * T * disc * _ncdf(-d2)) / 100}
+def implied_vol(S0, K, T, r, mkt, call=True):
+    lo, hi = .01, 3.0
+    if not mkt or mkt <= 0 or mkt < bs(S0, K, T, r, lo, call)["price"] - 1e-9 or mkt > bs(S0, K, T, r, hi, call)["price"]: return None
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if bs(S0, K, T, r, mid, call)["price"] > mkt: hi = mid
+        else: lo = mid
+    return (lo + hi) / 2
 
 def register(app, yget, S):
     crumb = {"v": None, "t": 0}
@@ -357,13 +375,36 @@ def register(app, yget, S):
                 "hurst": H, "vol": vol, "vol_pct": vr, "cagr": cagr * 100, "mdd": mdd * 100, "f20": f20, "lo20": lo20, "hi20": hi20, "up_prob": up_prob, "trend_ann": ann, "r2": r2}}
 
 
+    def qs_quote(sym):
+        """Fallback when the bulk quote endpoint is blocked: build the same fields from quoteSummary."""
+        for attempt in (0, 1):
+            r = S.get(f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{quote(sym)}",
+                      params={"modules": "defaultKeyStatistics,financialData,price", "crumb": get_crumb(attempt == 1)}, timeout=12)
+            if r.status_code == 200:
+                m = r.json()["quoteSummary"]["result"][0]; g = lambda mod, k: ((m.get(mod) or {}).get(k) or {}).get("raw") if isinstance((m.get(mod) or {}).get(k), dict) else (m.get(mod) or {}).get(k)
+                return {"symbol": sym, "regularMarketPrice": g("price", "regularMarketPrice") or g("financialData", "currentPrice"),
+                        "epsTrailingTwelveMonths": g("defaultKeyStatistics", "trailingEps"), "epsForward": g("defaultKeyStatistics", "forwardEps"),
+                        "bookValue": g("defaultKeyStatistics", "bookValue"), "sharesOutstanding": g("defaultKeyStatistics", "sharesOutstanding"),
+                        "currency": (m.get("price") or {}).get("currency")}
+        return None
+
     def fund_quotes(syms):
         out = {}
-        for attempt in (0, 1):
-            r = S.get("https://query1.finance.yahoo.com/v7/finance/quote", params={"symbols": ",".join(syms), "crumb": get_crumb(attempt == 1)}, timeout=12)
-            if r.status_code == 200:
-                for q in r.json()["quoteResponse"]["result"]: out[q["symbol"]] = q
-                return out
+        try:
+            for attempt in (0, 1):
+                r = S.get("https://query1.finance.yahoo.com/v7/finance/quote", params={"symbols": ",".join(syms), "crumb": get_crumb(attempt == 1)}, timeout=12)
+                if r.status_code == 200:
+                    for q in r.json()["quoteResponse"]["result"]: out[q["symbol"]] = q
+                    break
+        except Exception: pass
+        miss = [x for x in syms if x not in out or not out[x].get("regularMarketPrice")]
+        if miss:
+            def one(x):
+                try: return x, qs_quote(x)
+                except Exception: return x, None
+            with ThreadPoolExecutor(8) as ex:
+                for x, q in ex.map(one, miss):
+                    if q: out[x] = q
         return out
 
     vcache = {}
@@ -399,6 +440,58 @@ def register(app, yget, S):
         pts.append(f"Verdict: {m['verdict']} (blended gap {m['gap']:+.0f}%). Assumed growth {m.get('growth', 6):.0f}% fading to {VAL[bool(india)]['tg']*100:.0f}%, discount rate {VAL[bool(india)]['r']*100:.0f}%")
         return {"score": clamp(m["gap"] / 40), "points": pts, "rows": rows, "val": {k: m.get(k) for k in ("price", "intrinsic", "extrinsic", "iv_pct", "ev_pct", "gap", "verdict")}}
 
+
+    def greeks_section(sym, C, india):
+        import math, datetime
+        px = C[-1]; r = .066 if india else .043
+        rets = [math.log(C[i] / C[i-1]) for i in range(1, len(C))]
+        hv = lambda n: (sum((x - sum(rets[-n:]) / n) ** 2 for x in rets[-n:]) / (n - 1)) ** .5 * 252 ** .5
+        hv20, hv60 = hv(20), hv(60); chain = None; exp_days = 30; src = "theoretical"
+        try:
+            base = f"https://query1.finance.yahoo.com/v7/finance/options/{quote(sym)}"
+            r0 = S.get(base, params={"crumb": get_crumb()}, timeout=10).json()["optionChain"]["result"]
+            if r0:
+                now = time.time(); exps = r0[0]["expirationDates"]; pick = min((e for e in exps if (e - now) / 86400 >= 14), default=None, key=lambda e: abs((e - now) / 86400 - 30))
+                if pick:
+                    ch = r0[0]["options"][0] if r0[0]["options"][0]["expirationDate"] == pick else S.get(base, params={"date": pick, "crumb": get_crumb()}, timeout=10).json()["optionChain"]["result"][0]["options"][0]
+                    chain = ch; exp_days = max((pick - now) / 86400, 1); src = "market"
+        except Exception as e:
+            print('greeks chain error', sym, repr(e)); chain = None
+        T = exp_days / 365; pts = []; rows = []; sig_atm = hv20; pcr_oi = pcr_vol = None; iv_src = "20-day historical volatility"
+        if chain and chain.get("calls") and chain.get("puts"):
+            nearest = lambda L: min(L, key=lambda o: abs(o["strike"] - px))
+            def iv_of(o, call):
+                v = o.get("impliedVolatility")
+                if v and .05 < v < 3: return v
+                bid, ask, last = o.get("bid") or 0, o.get("ask") or 0, o.get("lastPrice") or 0
+                return implied_vol(px, o["strike"], T, r, (bid + ask) / 2 if bid and ask else last, call)
+            ivs = [x for x in (iv_of(nearest(chain["calls"]), True), iv_of(nearest(chain["puts"]), False)) if x]
+            if ivs: sig_atm = sum(ivs) / len(ivs); iv_src = "market implied volatility"
+            oi = lambda L: sum(o.get("openInterest") or 0 for o in L); vo = lambda L: sum(o.get("volume") or 0 for o in L)
+            if oi(chain["calls"]): pcr_oi = oi(chain["puts"]) / oi(chain["calls"])
+            if vo(chain["calls"]): pcr_vol = vo(chain["puts"]) / vo(chain["calls"])
+        for lab, k in (("ATM", 1.0), ("5% OTM", 1.05), ("5% ITM", .95)):
+            K = round(px * k, 2 if px < 1000 else 0)
+            for call in (True, False):
+                if lab == "5% OTM" and not call: K2 = round(px * .95, 2 if px < 1000 else 0)
+                elif lab == "5% ITM" and not call: K2 = round(px * 1.05, 2 if px < 1000 else 0)
+                else: K2 = K
+                g = bs(px, K2, T, r, sig_atm, call); rows.append({"label": f"{lab} {'Call' if call else 'Put'}", "strike": K2, **g})
+        em = px * sig_atm * T ** .5; s = 0
+        pts.append(f"Greeks use {iv_src} of {sig_atm*100:.0f}% for a {exp_days:.0f}-day option ({'live option chain' if src == 'market' else 'theoretical Black-Scholes: no listed options data for this symbol'}); risk-free rate {r*100:.1f}%")
+        atm = rows[0]; pts.append(f"ATM call: delta {atm['delta']:.2f}, gamma {atm['gamma']:.4f}, theta {atm['theta']:.2f}/day ({abs(atm['theta'])/atm['price']*100:.1f}% of premium decays daily), vega {atm['vega']:.2f} per 1% vol")
+        pts.append(f"{'Market-implied' if src == 'market' else 'Expected'} {exp_days:.0f}-day move: ±{em:,.2f} ({em/px*100:.1f}%) → {px-em:,.2f} … {px+em:,.2f} (1 standard deviation)")
+        ratio = sig_atm / hv20 if hv20 else 1
+        pts.append(f"Volatility: {iv_src.split(' ')[0]} {sig_atm*100:.0f}% vs 20-day realised {hv20*100:.0f}% vs 60-day {hv60*100:.0f}%" + (f" — options are {'expensive (fear premium)' if ratio > 1.25 else 'cheap' if ratio < .85 else 'fairly priced'} relative to recent movement" if src == "market" else ""))
+        if src == "market": 
+            if ratio > 1.4: s -= .15
+            elif ratio < .85: s += .05
+        if pcr_oi is not None:
+            pts.append(f"Put/Call ratio: open interest {pcr_oi:.2f}" + (f", volume {pcr_vol:.2f}" if pcr_vol else "") + (" — heavy put positioning (hedging or bearish bets)" if pcr_oi > 1.2 else " — call-heavy positioning (bullish bets)" if pcr_oi < .7 else " — balanced"))
+            s += -.25 if pcr_oi > 1.3 else .25 if pcr_oi < .6 else 0
+        return {"score": clamp(s), "points": pts, "greeks": rows, "na": src != "market",
+                "gdata": {"iv": sig_atm * 100, "hv20": hv20 * 100, "hv60": hv60 * 100, "move": em, "move_pct": em / px * 100, "days": exp_days, "source": src, "pcr_oi": pcr_oi}}
+
     @app.route("/api/analysis")
     def analysis():
         sym = request.args.get("symbol", "").upper()
@@ -410,7 +503,7 @@ def register(app, yget, S):
         india = sym.endswith((".NS", ".BO")) or sym.startswith("^NSE") or sym.startswith("^BSE")
         with ThreadPoolExecutor(8) as ex:
             f_sm = ex.submit(lambda: summary(sym)); f_news = ex.submit(news_section, sym, meta.get("longName") or meta.get("shortName")); f_soc = ex.submit(social_section, sym)
-            f_glob = ex.submit(global_section, india); f_ts = ex.submit(ts_section, sym)
+            f_glob = ex.submit(global_section, india); f_ts = ex.submit(ts_section, sym); f_gk = ex.submit(greeks_section, sym, C, india)
             sm = {}
             try: sm = f_sm.result()
             except Exception: pass
@@ -418,13 +511,13 @@ def register(app, yget, S):
             f_val = ex.submit(valuation_section, sym, sm, india)
             sec = {"chart": chart_section(O, H, L, C, V), "breakout": breakout_section(O, H, L, C, V),
                    "financial": fin_section(sm, C[-1]), "company": company_section(sm, C)}
-            for k, f in (("news", f_news), ("social", f_soc), ("global", f_glob), ("domestic", f_dom), ("timeseries", f_ts), ("valuation", f_val)):
+            for k, f in (("news", f_news), ("social", f_soc), ("global", f_glob), ("domestic", f_dom), ("timeseries", f_ts), ("valuation", f_val), ("greeks", f_gk)):
                 try: sec[k] = f.result()
                 except Exception as e: sec[k] = {"score": 0, "points": [f"unavailable: {e}"], "na": True}
-        W = {"chart": .18, "breakout": .10, "news": .06, "social": .04, "financial": .15, "global": .08, "domestic": .08, "company": .12, "timeseries": .09, "valuation": .10}
+        W = {"chart": .17, "breakout": .10, "news": .06, "social": .03, "financial": .15, "global": .08, "domestic": .08, "company": .11, "timeseries": .09, "valuation": .10, "greeks": .03}
         used = {k: w for k, w in W.items() if not sec[k].get("na")}
         tot = sum(used.values()); score = sum(sec[k]["score"] * w for k, w in used.items()) / tot * 100
-        for k in sec: sec[k]["label"] = "No data" if sec[k].get("na") else label(sec[k]["score"]); sec[k]["weight"] = W[k]
+        for k in sec: sec[k]["label"] = ("Reference" if k == "greeks" and sec[k].get("greeks") else "No data") if sec[k].get("na") else label(sec[k]["score"]); sec[k]["weight"] = W[k]
         rec = "STRONG BUY" if score >= 40 else "BUY" if score >= 15 else "HOLD / NEUTRAL" if score > -15 else "REDUCE" if score > -40 else "SELL / AVOID"
         agree = sum(1 for k in used if (sec[k]["score"] > .15) == (score > 0) and abs(sec[k]["score"]) > .15)
         conf = "High" if agree >= len(used) * .7 else "Medium" if agree >= len(used) * .45 else "Low"
