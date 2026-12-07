@@ -416,6 +416,15 @@ def register(app, yget, S):
             except Exception as e: dbg["v7"] = repr(e)
             try: q2 = qs_quote(syms[0]); dbg["qs"] = q2; dbg["qs_ok"] = bool(q2)
             except Exception as e: dbg["qs"] = repr(e)
+            def probe(name, fn):
+                try: r = fn(); dbg[name] = [r.status_code, r.text[:160]]
+                except Exception as e: dbg[name] = repr(e)[:160]
+            cr = get_crumb(True); dbg["crumb"] = cr[:40]
+            for host in ("query1", "query2"):
+                probe(host + "_qs", lambda: S.get(f"https://{host}.finance.yahoo.com/v10/finance/quoteSummary/{quote(syms[0])}", params={"modules": "financialData", "crumb": cr}, timeout=12))
+            probe("nocrumb_qs", lambda: S.get(f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{quote(syms[0])}", params={"modules": "financialData"}, timeout=12))
+            probe("timeseries", lambda: S.get(f"https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{quote(syms[0])}", params={"type": "trailingEps,trailingDilutedEPS,trailingPeRatio", "period1": int(time.time()) - 86400 * 800, "period2": int(time.time())}, timeout=12))
+            probe("quote_v6", lambda: S.get("https://query2.finance.yahoo.com/v6/finance/quote", params={"symbols": syms[0], "crumb": cr}, timeout=12))
             return jsonify(dbg)
         for x in syms:
             h = vcache.get(x)
