@@ -375,18 +375,17 @@ def register(app, yget, S):
                 "hurst": H, "vol": vol, "vol_pct": vr, "cagr": cagr * 100, "mdd": mdd * 100, "f20": f20, "lo20": lo20, "hi20": hi20, "up_prob": up_prob, "trend_ann": ann, "r2": r2}}
 
 
+    def quote_from_summary(sym, sm):
+        raw = lambda mod, k: (lambda v: v.get("raw") if isinstance(v, dict) else v)((sm.get(mod) or {}).get(k))
+        return {"symbol": sym, "regularMarketPrice": raw("financialData", "currentPrice") or raw("summaryDetail", "previousClose"),
+                "epsTrailingTwelveMonths": raw("defaultKeyStatistics", "trailingEps"), "epsForward": raw("defaultKeyStatistics", "forwardEps"),
+                "bookValue": raw("defaultKeyStatistics", "bookValue"), "sharesOutstanding": raw("defaultKeyStatistics", "sharesOutstanding"),
+                "currency": raw("financialData", "financialCurrency") or raw("summaryDetail", "currency")}
+
     def qs_quote(sym):
-        """Fallback when the bulk quote endpoint is blocked: build the same fields from quoteSummary."""
-        for attempt in (0, 1):
-            r = S.get(f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{quote(sym)}",
-                      params={"modules": "defaultKeyStatistics,financialData,price", "crumb": get_crumb(attempt == 1)}, timeout=12)
-            if r.status_code == 200:
-                m = r.json()["quoteSummary"]["result"][0]; g = lambda mod, k: ((m.get(mod) or {}).get(k) or {}).get("raw") if isinstance((m.get(mod) or {}).get(k), dict) else (m.get(mod) or {}).get(k)
-                return {"symbol": sym, "regularMarketPrice": g("price", "regularMarketPrice") or g("financialData", "currentPrice"),
-                        "epsTrailingTwelveMonths": g("defaultKeyStatistics", "trailingEps"), "epsForward": g("defaultKeyStatistics", "forwardEps"),
-                        "bookValue": g("defaultKeyStatistics", "bookValue"), "sharesOutstanding": g("defaultKeyStatistics", "sharesOutstanding"),
-                        "currency": (m.get("price") or {}).get("currency")}
-        return None
+        """Fallback when the bulk quote endpoint is blocked (Render gets 401): same fields from quoteSummary."""
+        sm = summary(sym)
+        return quote_from_summary(sym, sm) if sm else None
 
     def fund_quotes(syms):
         out = {}
@@ -415,7 +414,7 @@ def register(app, yget, S):
             dbg = {}
             try: r = S.get("https://query1.finance.yahoo.com/v7/finance/quote", params={"symbols": syms[0], "crumb": get_crumb()}, timeout=12); dbg["v7"] = [r.status_code, r.text[:300]]
             except Exception as e: dbg["v7"] = repr(e)
-            try: dbg["qs"] = qs_quote(syms[0])
+            try: q2 = qs_quote(syms[0]); dbg["qs"] = q2; dbg["qs_ok"] = bool(q2)
             except Exception as e: dbg["qs"] = repr(e)
             return jsonify(dbg)
         for x in syms:
@@ -432,8 +431,10 @@ def register(app, yget, S):
         return jsonify(res)
 
     def valuation_section(sym, sm, india):
-        try: q = fund_quotes([sym]).get(sym) or {}
-        except Exception: q = {}
+        q = quote_from_summary(sym, sm) if sm else {}
+        if not (q.get("epsTrailingTwelveMonths") or q.get("epsForward")):
+            try: q = fund_quotes([sym]).get(sym) or q
+            except Exception: pass
         fd = sm.get("financialData", {}); raw = lambda k: (fd.get(k) or {}).get("raw") if isinstance(fd.get(k), dict) else fd.get(k)
         sh = q.get("sharesOutstanding"); fcf = raw("freeCashflow"); fps = fcf / sh if fcf and sh else None
         m = value_models(q, india, raw("targetMeanPrice"), fps); cu = q.get("currency") or ""
