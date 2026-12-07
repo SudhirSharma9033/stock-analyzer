@@ -107,6 +107,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;border-bottom:1px sol
 <aside class="r">
  <div class="card"><h3>Technical verdict</h3><div style="font-size:20px;font-weight:700" id="verdict">--</div><div class="gauge"><i id="gp" style="left:50%"></i></div><div class="mu" id="score"></div></div>
  <div class="card"><h3>Signals</h3><table id="sig"></table></div>
+ <div class="card"><h3>Breakout zone &amp; targets</h3><div id="bo"></div></div>
  <div class="card"><h3>Key levels &amp; stats</h3><table id="st"></table></div>
  <div class="card"><h3>Backtest: SMA 20/50 cross</h3><table id="bt"></table></div>
  <div class="card news"><h3>News</h3><div id="news"></div></div>
@@ -119,7 +120,7 @@ for(const k in TFS)$("#tf").add(new Option(k,k));$("#tf").value="5m · 5d";
 const ST=JSON.parse(localStorage.getItem("sa")||"{}");
 let wl=ST.wl||["AAPL","MSFT","NVDA","TSLA","AMZN","GOOGL","^GSPC","BTC-USD","RELIANCE.NS"];
 let alerts=ST.alerts||[];let cur=ST.cur||"AAPL";let bars=[],meta={},ctype="candle",timer=null,offset=0;
-const OV={sma20:{on:1,l:"SMA 20",c:"#e3b341"},sma50:{on:1,l:"SMA 50",c:"#58a6ff"},ema21:{on:0,l:"EMA 21",c:"#d2a8ff"},bb:{on:0,l:"Bollinger",c:"#8b949e"},vwap:{on:0,l:"VWAP",c:"#ff9bce"},vol:{on:1,l:"Volume",c:""}};
+const OV={sma20:{on:1,l:"SMA 20",c:"#e3b341"},sma50:{on:1,l:"SMA 50",c:"#58a6ff"},ema21:{on:0,l:"EMA 21",c:"#d2a8ff"},bb:{on:0,l:"Bollinger",c:"#8b949e"},vwap:{on:0,l:"VWAP",c:"#ff9bce"},vol:{on:1,l:"Volume",c:""},bo:{on:1,l:"Breakout zone",c:"#f78166"}};
 const save=()=>localStorage.setItem("sa",JSON.stringify({wl,alerts,cur}));
 const f=(n,d=2)=>n==null||isNaN(n)?"--":Number(n).toLocaleString(undefined,{minimumFractionDigits:d,maximumFractionDigits:d});
 const cls=n=>n>=0?"up":"dn";
@@ -152,6 +153,7 @@ S.line=ch1.addLineSeries({color:"#58a6ff",lineWidth:2,visible:false});
 S.vol=ch1.addHistogramSeries({priceFormat:{type:"volume"},priceScaleId:"v"});ch1.priceScale("v").applyOptions({scaleMargins:{top:.85,bottom:0}});
 for(const k of["sma20","sma50","ema21","vwap"])S[k]=ch1.addLineSeries({color:OV[k].c,lineWidth:1.5,priceLineVisible:false,lastValueVisible:false});
 for(const k of["bu","bm","bl"])S[k]=ch1.addLineSeries({color:"#8b949e",lineWidth:1,lineStyle:k=="bm"?2:0,priceLineVisible:false,lastValueVisible:false});
+S.zone=ch1.addBaselineSeries({baseValue:{type:"price",price:0},topLineColor:"rgba(0,0,0,0)",bottomLineColor:"rgba(0,0,0,0)",topFillColor1:"rgba(88,166,255,.16)",topFillColor2:"rgba(88,166,255,.16)",bottomFillColor1:"rgba(88,166,255,.16)",bottomFillColor2:"rgba(88,166,255,.16)",priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});S.bol=[];
 S.rsi=ch2.addLineSeries({color:"#d2a8ff",lineWidth:2,priceLineVisible:false});
 S.rsi.createPriceLine({price:70,color:"#ef5350",lineStyle:2,axisLabelVisible:false});S.rsi.createPriceLine({price:30,color:"#26a69a",lineStyle:2,axisLabelVisible:false});
 S.mh=ch3.addHistogramSeries({priceLineVisible:false});S.mm=ch3.addLineSeries({color:"#58a6ff",lineWidth:1.5,priceLineVisible:false});S.ms=ch3.addLineSeries({color:"#e3b341",lineWidth:1.5,priceLineVisible:false});
@@ -176,8 +178,41 @@ function draw(fit=true){
  S.rsi.setData(ser(rsi(c)));const M=macd(c);S.mm.setData(ser(M.m));S.ms.setData(ser(M.s));
  S.mh.setData(M.h.map((v,i)=>v==null?null:{time:t(bars[i]),value:v,color:v>=0?"#26a69a99":"#ef535099"}).filter(Boolean));
  if(fit)[ch1,ch2,ch3].forEach(x=>x.timeScale().fitContent()),ch1.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-130),to:bars.length+5});
- analyze(c,M,bb)}
+ breakout();analyze(c,M,bb)}
 
+/* ---------- automatic breakout zone, lines and targets ---------- */
+function breakout(){
+ S.bol.forEach(l=>S.candle.removePriceLine(l));S.bol=[];S.zone.setData([]);S.zone.applyOptions({autoscaleInfoProvider:undefined});
+ const n=bars.length-1,N=20;if(n<N+2){$("#bo").innerHTML='<span class="mu">Not enough bars (need 22+). Pick a longer range.</span>';return}
+ const t=b=>b.time+offset,W=bars.slice(n-N,n),R=Math.max(...W.map(b=>b.high)),Sp=Math.min(...W.map(b=>b.low)),hh=R-Sp,px=bars[n].close;
+ const atr14=atr(bars)[n]||hh/4,avgv=W.reduce((a,b)=>a+(b.volume||0),0)/N,vx=avgv?bars[n].volume/avgv:null;
+ const R55=n>=56?Math.max(...bars.slice(n-55,n).map(b=>b.high)):null;
+ // history: how often a first close above the prior 20-bar high reached the measured-move target within 10 bars
+ let ev=0,hit=0,fail=0;
+ for(let i=N+1;i<n-10;i++){const w=bars.slice(i-N,i),hi=Math.max(...w.map(b=>b.high)),lo=Math.min(...w.map(b=>b.low));
+  if(bars[i].close>hi&&bars[i-1].close<=hi){ev++;const nx=bars.slice(i+1,i+11);if(Math.max(...nx.map(b=>b.high))>=hi+(hi-lo))hit++;if(Math.min(...nx.map(b=>b.low))<hi-.5*(hi-lo))fail++}}
+ const up=px>R,dn=px<Sp,inside=!up&&!dn,pc=(a,b)=>(a/b-1)*100;
+ const T1=R+hh,T2=R+1.618*hh,D1=Sp-hh,D2=Sp-1.618*hh;
+ const tag=(v,b)=>`${f(v)} (${pc(v,b)>=0?"+":""}${f(pc(v,b),1)}%)`;
+ if(OV.bo.on){
+  const hiV=dn?R:T1,loV=up?Sp:D1;S.zone.applyOptions({baseValue:{type:"price",price:Sp},autoscaleInfoProvider:()=>({priceRange:{minValue:loV,maxValue:hiV}})});S.zone.setData(bars.slice(n-N).map(b=>({time:t(b),value:R})));
+  const L=(price,color,title,style=0,w=1)=>S.bol.push(S.candle.createPriceLine({price,color,lineWidth:w,lineStyle:style,axisLabelVisible:true,title}));
+  L(R,"#ef5350","Breakout level",0,2);L(Sp,"#26a69a","Breakdown level",0,2);
+  if(R55&&R55>R*1.002)L(R55,"#ef535088","55-bar high",2);
+  if(!dn){L(T1,"#58a6ff","Target 1 ↑",2);L(T2,"#58a6ff","Target 2 ↑",2)}
+  if(!up){L(D1,"#e3b341","Target 1 ↓",2);L(D2,"#e3b341","Target 2 ↓",2)}}
+ const row=(a,b)=>`<tr><td>${a}</td><td>${b}</td></tr>`;
+ const status=up?`<span class="badge buy">BREAKOUT ↑</span>`:dn?`<span class="badge sell">BREAKDOWN ↓</span>`:`<span class="badge neu">INSIDE RANGE</span>`;
+ let x=`<div style="margin-bottom:6px">${status} <span class="mu">${N}-bar range · ${f(hh/px*100,1)}% wide</span></div><table>`;
+ x+=row("Zone (support – resistance)",`<span class="up">${f(Sp)}</span> – <span class="dn">${f(R)}</span>`);
+ if(inside){x+=row("To breakout ↑",`${f(R-px)} (${f((R/px-1)*100,1)}% above price)`)+row("To breakdown ↓",`${f(px-Sp)} (${f((1-Sp/px)*100,1)}% below price)`)
+  +row("If it breaks UP, next targets",`<span class="up">T1 ${tag(T1,px)}<br>T2 ${tag(T2,px)}</span>`)+row("If it breaks DOWN, next targets",`<span class="dn">T1 ${tag(D1,px)}<br>T2 ${tag(D2,px)}</span>`)}
+ else if(up){x+=row("Broke above",`${f(R)} by ${f(px-R)} (${f(pc(px,R),1)}%)`)+row("Volume",vx==null?"n/a":`${f(vx,1)}× average — ${vx>=1.3?"confirmed":"weak, may fail"}`)
+  +row("Next target 1",`<span class="up">${tag(T1,px)}</span>`)+row("Next target 2",`<span class="up">${tag(T2,px)}</span>`)+row("Invalidation (stop)",`<span class="dn">${f(R-.5*atr14)} (close back inside range)</span>`)}
+ else{x+=row("Broke below",`${f(Sp)} by ${f(Sp-px)} (${f(pc(Sp,px),1)}%)`)+row("Volume",vx==null?"n/a":`${f(vx,1)}× average`)
+  +row("Next target 1",`<span class="dn">${tag(D1,px)}</span>`)+row("Next target 2",`<span class="dn">${tag(D2,px)}</span>`)+row("Invalidation (stop)",`<span class="up">${f(Sp+.5*atr14)} (close back inside range)</span>`)}
+ x+=row("History on this chart",ev>=3?`${ev} upside breakouts: ${f(hit/ev*100,0)}% reached the target in 10 bars, ${f(fail/ev*100,0)}% failed`:`only ${ev} past breakout(s) — too few to rate`);
+ $("#bo").innerHTML=x+`</table><div class="mu" style="font-size:11px;margin-top:6px">Target 1 = breakout level + range height (measured move); Target 2 = 1.618× range height. Lines are drawn on the price chart (toggle "Breakout zone"). Rule-based estimate, not a guarantee.</div>`}
 /* ---------- analysis ---------- */
 function analyze(c,M,bb){
  const n=c.length-1,px=c[n],R=rsi(c)[n],s20=sma(c,20)[n],s50=sma(c,50)[n],e21=ema(c,21)[n],k=stoch(bars)[n],A=atr(bars)[n],B=bb[n];
