@@ -230,6 +230,96 @@ def register(app, yget, S):
         if not pts: pts = ["No company profile data"]
         return {"score": clamp(s), "points": pts, "profile": profile}
 
+
+    # ---------------- time-series analysis (5y daily history) ----------------
+    def ts_section(sym):
+        import math, datetime
+        d = yget(f"/v8/finance/chart/{quote(sym)}", {"interval": "1d", "range": "5y"}, ttl=600)
+        res = d["chart"]["result"][0]; q = res["indicators"]["quote"][0]; T = res["timestamp"]
+        rows = [(T[i], q["close"][i]) for i in range(len(T)) if q["close"][i]]
+        if len(rows) < 250: return {"score": 0, "points": ["Not enough history (needs about 1 year of daily data)"], "na": True}
+        dates = [datetime.datetime.utcfromtimestamp(t) for t, _ in rows]; C = [c for _, c in rows]; n = len(C)
+        lg = [math.log(c) for c in C]; r = [lg[i] - lg[i-1] for i in range(1, n)]
+        mean = lambda a: sum(a) / len(a)
+        sd = lambda a: (sum((x - mean(a)) ** 2 for x in a) / max(len(a) - 1, 1)) ** .5
+        yrs = (dates[-1] - dates[0]).days / 365.25; pts = []; s = 0
+        # 1) trend: regression of log price on time over the last 250 days
+        m = min(250, n); y = lg[-m:]; xm = (m - 1) / 2; ym = mean(y)
+        sxx = sum((i - xm) ** 2 for i in range(m)); b = sum((i - xm) * (y[i] - ym) for i in range(m)) / sxx
+        ss_t = sum((v - ym) ** 2 for v in y) or 1e-12; ss_r = sum((y[i] - (ym + b * (i - xm))) ** 2 for i in range(m)); r2 = 1 - ss_r / ss_t
+        ann = (math.exp(b * 252) - 1) * 100; resid_z = (y[-1] - (ym + b * (m - 1 - xm))) / ((ss_r / m) ** .5 or 1e-9)
+        s += clamp(ann / 60) * .3 * (.5 + r2 / 2)
+        pts.append(f"1-year trend line: {ann:+.0f}% per year (fit R² {r2:.2f} — {'clean trend' if r2 > .7 else 'noisy trend' if r2 > .4 else 'weak trend'}); price is {resid_z:+.1f}σ from the line")
+        # 2) risk profile
+        vol = sd(r) * 252 ** .5 * 100; cagr = (C[-1] / C[0]) ** (1 / yrs) - 1 if yrs > .5 else 0
+        peak = C[0]; mdd = 0
+        for c in C: peak = max(peak, c); mdd = min(mdd, c / peak - 1)
+        dd = C[-1] / max(C) - 1; sharpe = (mean(r) * 252) / (sd(r) * 252 ** .5 or 1e-9)
+        pts.append(f"{yrs:.1f}-year history: CAGR {cagr*100:+.1f}%, volatility {vol:.0f}% a year, Sharpe-like ratio {sharpe:.2f}, worst drawdown {mdd*100:.0f}%, now {dd*100:.0f}% below the peak")
+        s += clamp(sharpe / 1.5) * .15
+        # 3) volatility regime: 20-day vol vs its own 5-year distribution
+        v20 = [sd(r[i-20:i]) * 252 ** .5 * 100 for i in range(20, len(r) + 1)]; vr = sum(1 for x in v20 if x <= v20[-1]) / len(v20) * 100
+        pts.append(f"Volatility regime: 20-day vol {v20[-1]:.0f}% sits at the {vr:.0f} percentile of its 5-year range ({'calm, expansion risk' if vr < 20 else 'stressed' if vr > 80 else 'normal'})")
+        if vr > 85: s -= .1
+        # 4) persistence: lag-1/5 autocorrelation and Hurst exponent (R/S)
+        def acf(k):
+            mu = mean(r); den = sum((x - mu) ** 2 for x in r) or 1e-12
+            return sum((r[i] - mu) * (r[i-k] - mu) for i in range(k, len(r))) / den
+        a1, a5 = acf(1), acf(5)
+        pairs = []
+        for w in (8, 16, 32, 64, 128, 256):
+            rs = []
+            for i in range(0, len(r) - w + 1, w):
+                seg = r[i:i+w]; mu = mean(seg); cum = 0; lo = hi = 0
+                for x in seg: cum += x - mu; lo = min(lo, cum); hi = max(hi, cum)
+                sg = sd(seg)
+                if sg > 0: rs.append((hi - lo) / sg)
+            if rs: pairs.append((math.log(w), math.log(mean(rs))))
+        H = None
+        if len(pairs) >= 4:
+            xs = mean([p[0] for p in pairs]); ys = mean([p[1] for p in pairs]); H = sum((p[0] - xs) * (p[1] - ys) for p in pairs) / (sum((p[0] - xs) ** 2 for p in pairs) or 1e-9)
+        if H is not None:
+            kind = "trending (moves tend to continue)" if H > .55 else "mean-reverting (moves tend to reverse)" if H < .45 else "close to a random walk"
+            pts.append(f"Hurst exponent {H:.2f}: {kind}; autocorrelation lag-1 {a1:+.2f}, lag-5 {a5:+.2f}")
+        mom = pct(C[-1], C[-64]) if n > 64 else 0
+        if H is not None and H > .55: s += clamp(mom / 25) * .2
+        elif H is not None and H < .45: s -= clamp(resid_z / 2.5) * .2
+        # 5) seasonality: average return of this calendar month and weekday, per year
+        bym = {}
+        for i in range(1, n): bym.setdefault((dates[i].year, dates[i].month), []).append(r[i-1])
+        mon = {}
+        for (yy, mm), v in bym.items(): mon.setdefault(mm, []).append(sum(v))
+        months = [{"m": mm, "avg": mean(mon[mm]) * 100 if mm in mon else 0, "win": (sum(1 for x in mon[mm] if x > 0) / len(mon[mm]) * 100) if mm in mon else 0, "n": len(mon.get(mm, []))} for mm in range(1, 13)]
+        cm = dates[-1].month; nm = cm % 12 + 1; mn = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        c0, c1 = months[cm-1], months[nm-1]
+        if c1["n"] >= 3:
+            pts.append(f"Seasonality: {mn[nm]} has averaged {c1['avg']:+.1f}% and risen in {c1['win']:.0f}% of the last {c1['n']} years (this month, {mn[cm]}: {c0['avg']:+.1f}%, up {c0['win']:.0f}% of the time)")
+            s += clamp(c1["avg"] / 8) * .06 * (1 if c1["n"] >= 4 else .5)
+        # 6) forecast: damped Holt trend on log price, band from residual volatility
+        al, be, ph = .5, .1, .94; lev = lg[0]; tr = (lg[min(20, n-1)] - lg[0]) / min(20, n-1); err = []
+        for v in lg[1:]:
+            fc = lev + ph * tr; err.append(v - fc); nl = al * v + (1 - al) * fc; tr = be * (nl - lev) + (1 - be) * ph * tr; lev = nl
+        sig = sd(err[-250:]); HZ = 20; path = []; cum = 0
+        for h in range(1, HZ + 1):
+            cum += ph ** h; path.append(lg[-1] + cum * tr)
+        # empirical 20-day forward-return distribution from this stock's own history
+        fw = sorted((lg[i + HZ] - lg[i]) for i in range(n - HZ)); P = lambda p: fw[min(len(fw) - 1, int(p * len(fw)))]
+        up_prob = sum(1 for x in fw if x > 0) / len(fw) * 100
+        f20 = (math.exp(path[-1] - lg[-1]) - 1) * 100; lo20 = (math.exp(path[-1] - 1.28 * sig * HZ ** .5 - lg[-1]) - 1) * 100; hi20 = (math.exp(path[-1] + 1.28 * sig * HZ ** .5 - lg[-1]) - 1) * 100
+        pts.append(f"20-trading-day forecast (damped-trend model): {f20:+.1f}% to ~{C[-1]*math.exp(path[-1]-lg[-1]):,.2f}; 80% range {lo20:+.1f}% … {hi20:+.1f}%")
+        pts.append(f"Historical 20-day outcomes for this stock: up {up_prob:.0f}% of the time, median {(math.exp(P(.5))-1)*100:+.1f}%, bad case (10th pct) {(math.exp(P(.1))-1)*100:+.1f}%, good case (90th pct) {(math.exp(P(.9))-1)*100:+.1f}%")
+        s += clamp(f20 / (sig * HZ ** .5 * 100 or 1)) * .3
+        # chart payload: last 180 closes + forecast cone
+        k = min(180, n); fd = []; d0 = dates[-1]
+        while len(fd) < HZ:
+            d0 += datetime.timedelta(days=1)
+            if d0.weekday() < 5: fd.append(d0)
+        hist = [[dates[i].strftime("%Y-%m-%d"), C[i]] for i in range(n - k, n)]
+        cone = [[fd[h].strftime("%Y-%m-%d"), math.exp(path[h]), math.exp(path[h] - 1.28 * sig * (h + 1) ** .5), math.exp(path[h] + 1.28 * sig * (h + 1) ** .5)] for h in range(HZ)]
+        pts.append("Statistical model on past prices only: it extrapolates history and cannot see news, earnings or market shocks")
+        return {"score": clamp(s), "points": pts, "ts": {"hist": hist, "cone": cone, "months": months, "cur_month": cm, "next_month": nm,
+                "hurst": H, "vol": vol, "vol_pct": vr, "cagr": cagr * 100, "mdd": mdd * 100, "f20": f20, "lo20": lo20, "hi20": hi20, "up_prob": up_prob, "trend_ann": ann, "r2": r2}}
+
     @app.route("/api/analysis")
     def analysis():
         sym = request.args.get("symbol", "").upper()
@@ -239,19 +329,19 @@ def register(app, yget, S):
             return jsonify(error=f"No price data for {sym}: {e}"), 502
         if len(C) < 60: return jsonify(error="Not enough history for analysis"), 422
         india = sym.endswith((".NS", ".BO")) or sym.startswith("^NSE") or sym.startswith("^BSE")
-        with ThreadPoolExecutor(6) as ex:
+        with ThreadPoolExecutor(7) as ex:
             f_sm = ex.submit(lambda: summary(sym)); f_news = ex.submit(news_section, sym, meta.get("longName") or meta.get("shortName")); f_soc = ex.submit(social_section, sym)
-            f_glob = ex.submit(global_section, india)
+            f_glob = ex.submit(global_section, india); f_ts = ex.submit(ts_section, sym)
             sm = {}
             try: sm = f_sm.result()
             except Exception: pass
             f_dom = ex.submit(domestic_section, sym, C, india, sm)
             sec = {"chart": chart_section(O, H, L, C, V), "breakout": breakout_section(O, H, L, C, V),
                    "financial": fin_section(sm, C[-1]), "company": company_section(sm, C)}
-            for k, f in (("news", f_news), ("social", f_soc), ("global", f_glob), ("domestic", f_dom)):
+            for k, f in (("news", f_news), ("social", f_soc), ("global", f_glob), ("domestic", f_dom), ("timeseries", f_ts)):
                 try: sec[k] = f.result()
                 except Exception as e: sec[k] = {"score": 0, "points": [f"unavailable: {e}"], "na": True}
-        W = {"chart": .22, "breakout": .12, "news": .08, "social": .05, "financial": .18, "global": .10, "domestic": .10, "company": .15}
+        W = {"chart": .20, "breakout": .11, "news": .07, "social": .04, "financial": .17, "global": .09, "domestic": .09, "company": .13, "timeseries": .10}
         used = {k: w for k, w in W.items() if not sec[k].get("na")}
         tot = sum(used.values()); score = sum(sec[k]["score"] * w for k, w in used.items()) / tot * 100
         for k in sec: sec[k]["label"] = "No data" if sec[k].get("na") else label(sec[k]["score"]); sec[k]["weight"] = W[k]
