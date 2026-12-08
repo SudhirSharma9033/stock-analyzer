@@ -192,6 +192,7 @@ function draw(fit=true){
  const bb=boll(c);[["bu","u"],["bm","m"],["bl","l"]].forEach(([s,k])=>S[s].setData(OV.bb.on?bb.map((v,i)=>v&&{time:t(bars[i]),value:v[k]}).filter(Boolean):[]));
  S.rsi.setData(ser(rsi(c)));const M=macd(c);S.mm.setData(ser(M.m));S.ms.setData(ser(M.s));
  S.mh.setData(M.h.map((v,i)=>v==null?null:{time:t(bars[i]),value:v,color:v>=0?"#26a69a99":"#ef535099"}).filter(Boolean));
+ if(fit){[ch1,ch2,ch3].forEach(x=>x.priceScale("right").applyOptions({autoScale:true}));S.zone.setData([])}
  if(fit)[ch1,ch2,ch3].forEach(x=>x.timeScale().fitContent()),ch1.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-130),to:bars.length+5});
  breakout();analyze(c,M,bb)}
 
@@ -263,8 +264,8 @@ function backtest(c){const a=sma(c,20),b=sma(c,50);let pos=0,eq=1,entry=0,tr=0,w
 /* ---------- data ---------- */
 async function api(u){const r=await fetch(u);if(r.status==401){location.href="/login";throw new Error("Session expired")}const j=await r.json();if(j.error)throw new Error(j.error);return j}
 async function load(full=true){
- const [i,r]=TFS[$("#tf").value];
- try{const d=await api(`/api/chart?symbol=${encodeURIComponent(cur)}&interval=${i}&range=${r}`);$("#err").textContent="";
+ const [i,r]=TFS[$("#tf").value];const req=cur+"|"+$("#tf").value;
+ try{const d=await api(`/api/chart?symbol=${encodeURIComponent(cur)}&interval=${i}&range=${r}`);if(req!==cur+"|"+$("#tf").value)return;$("#err").textContent="";
   meta=d.meta;offset=meta.gmtoffset||0;const wasLen=bars.length;bars=d.bars;
   const px=meta.regularMarketPrice,pv=meta.chartPreviousClose||meta.previousClose,ch=px-pv;
   $("#sym").textContent=cur;$("#name").textContent=meta.longName||meta.shortName||"";$("#exch").textContent=`${meta.exchangeName||""} · ${meta.currency||""}`;
