@@ -83,6 +83,13 @@ def implied_vol(S0, K, T, r, mkt, call=True):
         else: lo = mid
     return (lo + hi) / 2
 
+def option_iv(o, S0, T, r, call):
+    """Implied vol of one listed option: Yahoo's value when sane, else solved from bid/ask mid or last price."""
+    v = o.get("impliedVolatility")
+    if v and .05 < v < 3: return v
+    bid, ask, last = o.get("bid") or 0, o.get("ask") or 0, o.get("lastPrice") or 0
+    return implied_vol(S0, o["strike"], T, r, (bid + ask) / 2 if bid and ask else last, call)
+
 def register(app, yget, S):
     crumb = {"v": None, "t": 0}
 
@@ -90,8 +97,10 @@ def register(app, yget, S):
         if crumb["v"] and not force and time.time() - crumb["t"] < 1800: return crumb["v"]
         try: S.get("https://fc.yahoo.com", timeout=8)
         except Exception: pass
-        crumb["v"] = S.get("https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=8).text
-        crumb["t"] = time.time(); return crumb["v"]
+        t = S.get("https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=8).text
+        if not t or len(t) > 40 or " " in t or "<" in t:  # an error message, not a crumb: do not cache it, retry next call
+            crumb["v"] = None; return ""
+        crumb["v"] = t; crumb["t"] = time.time(); return t
 
     def summary(sym):
         mods = "financialData,defaultKeyStatistics,summaryDetail,assetProfile,recommendationTrend,earnings,calendarEvents"
@@ -508,6 +517,57 @@ def register(app, yget, S):
             s += -.25 if pcr_oi > 1.3 else .25 if pcr_oi < .6 else 0
         return {"score": clamp(s), "points": pts, "greeks": rows, "na": src != "market",
                 "gdata": {"iv": sig_atm * 100, "hv20": hv20 * 100, "hv60": hv60 * 100, "move": em, "move_pct": em / px * 100, "days": exp_days, "source": src, "pcr_oi": pcr_oi}}
+
+
+    @app.route("/api/optionchain")
+    def optionchain():
+        sym = request.args.get("symbol", "").upper(); want = request.args.get("expiry", type=int)
+        if is_india(sym): return jsonify(error="Yahoo Finance has no listed-option data for Indian (NSE/BSE) symbols. Option chains are available for US stocks and ETFs, e.g. AAPL, TSLA, SPY."), 404
+        base = f"https://query1.finance.yahoo.com/v7/finance/options/{quote(sym)}"
+        try:
+            cr = get_crumb()
+            if not cr: return jsonify(error="Yahoo is not issuing a data key to this server right now (rate-limited). Try again in a few minutes."), 503
+            j = S.get(base, params={"crumb": cr, **({"date": want} if want else {})}, timeout=12).json()["optionChain"]["result"]
+            if not j or not j[0].get("expirationDates"): return jsonify(error=f"No listed options for {sym}"), 404
+            o = j[0]; spot = o["quote"].get("regularMarketPrice"); exps = o["expirationDates"]; ch = o["options"][0]
+        except Exception as e: return jsonify(error=f"Option data unavailable: {e}"), 502
+        now = time.time(); T = max((ch["expirationDate"] - now) / 86400, .5) / 365; r = .043
+        strikes = sorted({c["strike"] for c in ch["calls"]} | {p["strike"] for p in ch["puts"]})
+        cm = {c["strike"]: c for c in ch["calls"]}; pm = {p["strike"]: p for p in ch["puts"]}
+        def side(x, call):
+            if not x: return None
+            iv = option_iv(x, spot, T, r, call); g = bs(spot, x["strike"], T, r, iv, call) if iv else None
+            return {"last": x.get("lastPrice"), "bid": x.get("bid"), "ask": x.get("ask"), "iv": iv * 100 if iv else None, "oi": x.get("openInterest") or 0, "vol": x.get("volume") or 0,
+                    "chg": x.get("percentChange"), "delta": g["delta"] if g else None, "gamma": g["gamma"] if g else None, "theta": g["theta"] if g else None, "vega": g["vega"] if g else None, "itm": bool(x.get("inTheMoney"))}
+        rows = [{"strike": k, "call": side(cm.get(k), True), "put": side(pm.get(k), False)} for k in strikes]
+        near = [x for x in rows if abs(x["strike"] / spot - 1) <= .15] or rows
+        coi = sum(x["call"]["oi"] for x in rows if x["call"]); poi = sum(x["put"]["oi"] for x in rows if x["put"])
+        cvo = sum(x["call"]["vol"] for x in rows if x["call"]); pvo = sum(x["put"]["vol"] for x in rows if x["put"])
+        pain = {K: sum((x["call"]["oi"] if x["call"] else 0) * max(K - x["strike"], 0) + (x["put"]["oi"] if x["put"] else 0) * max(x["strike"] - K, 0) for x in rows) for K in strikes}
+        maxpain = min(pain, key=pain.get) if strikes and (coi + poi) else None
+        top = lambda key, n=3: [x["strike"] for x in sorted((x for x in rows if x[key] and x[key]["oi"]), key=lambda x: -x[key]["oi"])[:n]]
+        atm = min(rows, key=lambda x: abs(x["strike"] - spot)); ivs = [v for v in (atm["call"] and atm["call"]["iv"], atm["put"] and atm["put"]["iv"]) if v]
+        atm_iv = sum(ivs) / len(ivs) if ivs else None
+        def iv_at(k, key):
+            c = min((x for x in rows if x[key] and x[key]["iv"]), key=lambda x: abs(x["strike"] - spot * k), default=None); return c[key]["iv"] if c else None
+        skew = (iv_at(.95, "put") - iv_at(1.05, "call")) if iv_at(.95, "put") and iv_at(1.05, "call") else None
+        em = spot * (atm_iv / 100) * T ** .5 if atm_iv else None
+        unusual = [{"strike": x["strike"], "type": t, "vol": x[t.lower()]["vol"], "oi": x[t.lower()]["oi"]} for x in rows for t in ("Call", "Put")
+                   if x[t.lower()] and x[t.lower()]["vol"] >= 500 and x[t.lower()]["vol"] > 2 * max(x[t.lower()]["oi"], 1)]
+        unusual = sorted(unusual, key=lambda u: -u["vol"])[:6]
+        pcr = poi / coi if coi else None; notes = []
+        if pcr is not None: notes.append(f"Put/Call open-interest ratio {pcr:.2f}: " + ("more puts than calls — hedging or bearish positioning (also a contrarian bullish sign when extreme)" if pcr > 1.2 else "more calls than puts — bullish positioning (crowded optimism if extreme)" if pcr < .7 else "balanced positioning"))
+        if maxpain: notes.append(f"Max pain {maxpain:,.2f} ({(maxpain/spot-1)*100:+.1f}% from price): the strike where option buyers lose the most at expiry; price is often pulled toward it into expiry")
+        c1, p1 = top("call", 1), top("put", 1)
+        if c1: notes.append(f"Largest call open interest at {c1[0]:,.2f} — acts as a resistance / call wall")
+        if p1: notes.append(f"Largest put open interest at {p1[0]:,.2f} — acts as a support / put wall")
+        if skew is not None: notes.append(f"IV skew (5% OTM put minus 5% OTM call): {skew:+.1f} pts — " + ("puts priced richer: the market is paying for downside protection" if skew > 4 else "calls priced richer: upside demand" if skew < -2 else "roughly symmetric"))
+        if em: notes.append(f"Expected move to expiry (1σ): ±{em:,.2f} ({em/spot*100:.1f}%) → {spot-em:,.2f} … {spot+em:,.2f}")
+        if unusual: notes.append("Unusual activity (volume above 2× open interest): " + ", ".join(f"{u['strike']:g} {u['type']} ({u['vol']:,} vol)" for u in unusual[:3]))
+        return jsonify(symbol=sym, spot=spot, expiry=ch["expirationDate"], days=round((ch["expirationDate"] - now) / 86400, 1),
+                       expiries=[{"t": e, "days": round((e - now) / 86400)} for e in exps], rows=near, atm=atm["strike"],
+                       summary={"pcr_oi": pcr, "pcr_vol": pvo / cvo if cvo else None, "call_oi": coi, "put_oi": poi, "call_vol": cvo, "put_vol": pvo, "max_pain": maxpain,
+                                "call_wall": top("call"), "put_wall": top("put"), "atm_iv": atm_iv, "skew": skew, "move": em, "unusual": unusual}, notes=notes)
 
     @app.route("/api/analysis")
     def analysis():

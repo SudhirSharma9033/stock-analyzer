@@ -25,6 +25,10 @@ aside{background:var(--p);overflow:auto;padding:8px}aside.l{border-right:1px sol
 #price{font-size:28px;font-weight:700}#title{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
 .tools{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
 .chart{background:var(--p);border:1px solid var(--b);border-radius:8px;position:relative}
+.fsb{position:absolute;right:8px;top:4px;z-index:6;padding:1px 7px;font-size:14px;line-height:20px;opacity:.75}.fsb:hover{opacity:1}
+.chart.fsx,#c1.fsx,#c2.fsx,#c3.fsx,.fsx.fsbox{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-height:none!important;z-index:300!important;border-radius:0!important;margin:0!important;background:var(--bg)}
+.fsbox.fsx{padding:44px 16px 16px;overflow:auto}.fsbox.fsx svg{max-height:none!important;height:calc(100vh - 140px)}
+.fsx>.fsb{position:fixed;top:8px;right:10px;opacity:1}
 .chart .lb{position:absolute;left:8px;top:4px;z-index:5;font-size:11px;color:var(--m);pointer-events:none}
 .gauge{height:10px;border-radius:5px;background:linear-gradient(90deg,var(--r),var(--y),var(--g));position:relative;margin:8px 0}
 .gauge i{position:absolute;top:-4px;width:4px;height:18px;background:#fff;border-radius:2px;transition:left .4s}
@@ -45,7 +49,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;border-bottom:1px sol
  #title{gap:4px 10px}#price{font-size:24px}
  #c1{height:340px!important;min-height:0!important}#c2{height:110px!important}#c3{height:120px!important}
  .tools{gap:6px}
- #rkp,#skp,#fap,#ump,#ofp{inset:0!important;padding:10px!important;z-index:50}
+ #rkp,#skp,#fap,#ump,#ofp,#ocp{inset:0!important;padding:10px!important;z-index:50}
  #rt,#st2,#ut{display:block;overflow-x:auto;max-width:100%!important;min-width:0!important;white-space:nowrap}
  #rt tr td:nth-child(3),#rt tr td:nth-child(4){display:none}
  #rt td,#st2 td,#ut td{padding:6px 8px}#ut{white-space:normal}#ut tr td:nth-child(3){display:none}#ut td:last-child{white-space:normal}#ut button{padding:5px 8px;font-size:12px;margin:2px 0}
@@ -65,7 +69,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;border-bottom:1px sol
  <div class="tools" id="type"><button data-t="candle" class="on">Candles</button><button data-t="line">Line</button></div>
  <button id="live" class="on"><span class="dot live"></span>Live</button>
  <select id="rate"><option value="3000">3s</option><option value="5000" selected>5s</option><option value="15000">15s</option><option value="30000">30s</option></select>
- <button id="of" style="border-color:#d2a8ff">🕸 Order Flow</button><button id="fa" style="border-color:var(--y)">🧠 Full Analysis</button><button id="sk">🎯 5% Scanner</button><button id="rk">🏆 Rankings</button><span style="margin-left:auto"></span><span class="mu" id="who"></span><button id="um" style="display:none">👥 Users</button><button id="pw">🔑 Password</button><button id="lo">Logout</button><span class="mu" id="upd"></span><span id="err"></span>
+ <button id="of" style="border-color:#d2a8ff">🕸 Order Flow</button><button id="oc" style="border-color:#79c0ff">⛓ Option Chain</button><button id="fa" style="border-color:var(--y)">🧠 Full Analysis</button><button id="sk">🎯 5% Scanner</button><button id="rk">🏆 Rankings</button><span style="margin-left:auto"></span><span class="mu" id="who"></span><button id="um" style="display:none">👥 Users</button><button id="pw">🔑 Password</button><button id="lo">Logout</button><span class="mu" id="upd"></span><span id="err"></span>
 </header>
 <div id="rkp" style="display:none;position:fixed;inset:52px 0 0 0;background:var(--bg);z-index:30;padding:12px;overflow:auto">
  <div class="tools" style="margin-bottom:10px"><b style="font-size:16px">Stocks ranked by ROI</b>
@@ -79,6 +83,9 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;border-bottom:1px sol
 <div id="fap" style="display:none;position:fixed;inset:52px 0 0 0;background:var(--bg);z-index:30;padding:14px;overflow:auto">
  <div class="tools" style="margin-bottom:10px"><b style="font-size:16px" id="fat">Full analysis</b><button id="fcl">✕ Close</button><span class="mu" id="fmsg"></span></div>
  <div id="fab"></div></div>
+<div id="ocp" style="display:none;position:fixed;inset:52px 0 0 0;background:var(--bg);z-index:30;padding:14px;overflow:auto">
+ <div class="tools" style="margin-bottom:10px"><b style="font-size:16px" id="oct">Option chain</b><select id="oce"></select><button id="occ">✕ Close</button><span class="mu" id="ocm"></span></div>
+ <div id="ocb"></div></div>
 <div id="ofp" style="display:none;position:fixed;inset:52px 0 0 0;background:#070a0f;z-index:30;flex-direction:column">
  <div class="tools" style="padding:8px 12px;background:var(--p);border-bottom:1px solid var(--b)"><b style="font-size:15px">🕸 Live bulk order-flow network</b>
   <select id="oix"></select><select id="otn"><option value="12">Top 12</option><option value="24" selected>Top 24</option><option value="40">Top 40</option></select>
@@ -161,6 +168,14 @@ let syncing=false;[ch1,ch2,ch3].forEach(c=>c.timeScale().subscribeVisibleLogical
 const fitCharts=()=>[["#c1",ch1],["#c2",ch2],["#c3",ch3]].forEach(([i,c])=>c.resize($(i).clientWidth,$(i).clientHeight));
 addEventListener("resize",fitCharts);addEventListener("orientationchange",()=>setTimeout(fitCharts,300));
 if(window.ResizeObserver){const ro=new ResizeObserver(fitCharts);["#c1","#c2","#c3"].forEach(i=>ro.observe($(i)))}
+/* ---------- full-screen for any chart ---------- */
+function toggleFs(el,on){on=on==null?!el.classList.contains("fsx"):on;el.classList.toggle("fsx",on);const b=el.querySelector(":scope>.fsb");if(b){b.textContent=on?"✕":"⛶";b.title=on?"Exit full screen (Esc)":"Full screen"}
+ if(on){try{el.requestFullscreen&&el.requestFullscreen().catch(()=>{})}catch(e){}}else if(document.fullscreenElement){try{document.exitFullscreen()}catch(e){}}
+ setTimeout(()=>{fitCharts();window.dispatchEvent(new Event("resize"))},60)}
+function addFsBtn(el){if(el.querySelector(":scope>.fsb"))return;const b=document.createElement("button");b.className="fsb";b.textContent="⛶";b.title="Full screen";b.onclick=ev=>{ev.stopPropagation();toggleFs(el)};el.appendChild(b)}
+["#c1","#c2","#c3"].forEach(i=>addFsBtn($(i)));
+document.addEventListener("fullscreenchange",()=>{if(!document.fullscreenElement)document.querySelectorAll(".fsx").forEach(e=>toggleFs(e,false))});
+
 ch1.subscribeCrosshairMove(p=>{const d=p.seriesData&&p.seriesData.get(S.candle);$("#lb1").textContent=d?`O ${f(d.open)}  H ${f(d.high)}  L ${f(d.low)}  C ${f(d.close)}`:""});
 
 function ui(){ // overlay toggles
@@ -327,7 +342,7 @@ function secCard(k,v){const [t,sub]=SECN[k];const pc=Math.round((v.score+1)/2*10
  ${v.na?"":`<div style="height:6px;background:var(--b);border-radius:3px;margin-bottom:8px"><div style="height:6px;width:${pc}%;background:${col};border-radius:3px"></div></div>`}
  <ul style="margin:0;padding-left:16px">${v.points.map(p=>`<li>${esc(p)}</li>`).join("")}</ul>`;
  if(v.greeks)x+=`<div style="overflow-x:auto;margin-top:8px"><table style="font-size:12px;min-width:430px"><tr class="mu"><td>Option (30d)</td><td style="text-align:right">Strike</td><td style="text-align:right">Price</td><td style="text-align:right" title="Change in option price per 1 move in the stock">Delta</td><td style="text-align:right" title="Change in delta per 1 move">Gamma</td><td style="text-align:right" title="Premium lost per day">Theta/d</td><td style="text-align:right" title="Change per 1% rise in volatility">Vega</td><td style="text-align:right" title="Change per 1% rise in interest rate">Rho</td></tr>${v.greeks.map(g=>`<tr><td>${g.label}</td><td style="text-align:right">${f(g.strike,0)}</td><td style="text-align:right">${f(g.price)}</td><td style="text-align:right" class="${cls(g.delta)}">${f(g.delta,2)}</td><td style="text-align:right">${f(g.gamma,4)}</td><td style="text-align:right" class="dn">${f(g.theta)}</td><td style="text-align:right">${f(g.vega)}</td><td style="text-align:right">${f(g.rho)}</td></tr>`).join("")}</table></div><div class="mu" style="font-size:10px;margin-top:4px">Delta ≈ probability-weighted exposure · Gamma = how fast delta changes · Theta = daily time decay · Vega = sensitivity to volatility · Rho = sensitivity to interest rates</div>`;
- if(v.ts)x+=`<div style="margin-top:8px">${tsChart(v.ts)}<div class="mu" style="font-size:10px">White: last 180 closes · dashed blue: 20-day damped-trend forecast · shaded: 80% range</div>${tsSeason(v.ts)}</div>`;
+ if(v.ts)x+=`<div class="fsbox" style="margin-top:8px;position:relative"><button class="fsb" style="top:-2px" onclick="toggleFs(this.parentNode)" title="Full screen">⛶</button>${tsChart(v.ts)}<div class="mu" style="font-size:10px">White: last 180 closes · dashed blue: 20-day damped-trend forecast · shaded: 80% range</div>${tsSeason(v.ts)}</div>`;
  if(v.rows&&v.val)x+=`<table style="margin-top:8px">${v.rows.map(r=>`<tr><td>${r.name}</td><td style="text-align:right">${f(r.price)} ${r.pct!=null?`<span class="${cls(r.pct)}">${r.pct>=0?"+":""}${f(r.pct,0)}%</span>`:""}</td></tr>`).join("")}</table>`;
  else if(v.rows)x+=`<table style="margin-top:8px">${v.rows.map(r=>`<tr><td>${r.name}</td><td>${f(r.price)} <span class="${cls(r.d1)}">${r.d1>=0?"+":""}${f(r.d1)}%</span> <span class="mu">· 1M</span> <span class="${cls(r.m1)}">${r.m1>=0?"+":""}${f(r.m1)}%</span></td></tr>`).join("")}</table>`;
  if(v.items&&v.items.length)x+=`<div class="news" style="margin-top:6px">${v.items.slice(0,6).map(i=>`<a href="${i.link}" target="_blank" rel="noopener">${esc(i.title)}<br><small>${esc(i.publisher||"")}${i.score!=null?` · <span class="${cls(i.score)}">${i.score>0?"positive":i.score<0?"negative":"neutral"}</span>`:""}</small></a>`).join("")}</div>`;
@@ -346,6 +361,26 @@ function tsChart(t){const W=640,H=230,pl=44,pr=8,pt=10,pb=22;const hs=t.hist,cn=
  <line x1="${X(n0)}" x2="${X(n0)}" y1="${pt}" y2="${H-pb}" stroke="#8b949e" stroke-dasharray="2 3"/><text x="${pl}" y="${H-6}" fill="#8b949e" font-size="10">${hs[0][0]}</text><text x="${X(n0)-4}" y="${H-6}" text-anchor="end" fill="#8b949e" font-size="10">today</text><text x="${W-pr}" y="${H-6}" text-anchor="end" fill="#58a6ff" font-size="10">${cn[cn.length-1][0]}</text></svg>`}
 function tsSeason(t){const mx=Math.max(...t.months.map(m=>Math.abs(m.avg)),1),nm=["","Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
  return`<div style="display:grid;grid-template-columns:repeat(12,1fr);gap:3px;align-items:end;height:90px;margin-top:6px">${t.months.map(m=>{const hh=Math.max(2,Math.abs(m.avg)/mx*34);const c=m.avg>=0?"var(--g)":"var(--r)";return`<div title="${nm[m.m]}: avg ${m.avg.toFixed(1)}%, up ${m.win.toFixed(0)}% of ${m.n} yrs" style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;${m.m==t.next_month?"background:#58a6ff22;border-radius:3px":""}"><div style="font-size:9px;color:${c}">${m.avg>=0?"+":""}${m.avg.toFixed(1)}</div><div style="width:100%;height:${hh*(m.avg>=0?1:1)}px;background:${c};opacity:.8;border-radius:2px;${m.avg<0?"align-self:flex-end":""}"></div><div style="font-size:9px;color:#8b949e">${nm[m.m][0]}</div></div>`}).join("")}</div><div class="mu" style="font-size:10px">Average return by calendar month over the last 5 years (highlighted = next month)</div>`}
+/* ---------- option chain analysis ---------- */
+async function loadChain(exp){$("#ocp").style.display="block";$("#oct").textContent="Option chain · "+cur;$("#ocm").textContent="Loading…";if(!exp)$("#ocb").innerHTML="";
+ try{const d=await api("/api/optionchain?symbol="+encodeURIComponent(cur)+(exp?"&expiry="+exp:""));const s=d.summary,dt=t=>new Date(t*1000).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"2-digit"});
+  $("#oce").innerHTML=d.expiries.map(e=>`<option value="${e.t}" ${e.t==d.expiry?"selected":""}>${dt(e.t)} · ${e.days}d</option>`).join("");$("#ocm").textContent=`Spot ${f(d.spot)} · expiry ${dt(d.expiry)} (${d.days} days)`;
+  const n=(v,dg=0)=>v==null?"--":f(v,dg),k=v=>v==null?"--":v>=1e6?(v/1e6).toFixed(1)+"M":v>=1e3?(v/1e3).toFixed(1)+"k":String(v);
+  const card=(a,b,c="")=>`<div class="card" style="margin:0;padding:8px 10px"><div class="mu" style="font-size:11px">${a}</div><div style="font-size:17px;font-weight:700" class="${c}">${b}</div></div>`;
+  const mx=Math.max(1,...d.rows.map(r=>Math.max(r.call?r.call.oi:0,r.put?r.put.oi:0)));
+  const bar=(v,col,right)=>`<div style="height:6px;background:${col};opacity:.75;border-radius:3px;width:${Math.max(1,v/mx*100)}%;${right?"margin-left:auto":""}"></div>`;
+  const cell=(x,key)=>x?`<td style="text-align:right">${n(x.last,2)}</td><td style="text-align:right" class="mu">${x.iv?f(x.iv,0)+"%":"--"}</td><td style="text-align:right">${k(x.vol)}</td><td style="text-align:right;min-width:70px">${k(x.oi)}${bar(x.oi,key=="c"?"var(--r)":"var(--g)",key=="c")}</td><td style="text-align:right" class="${x.delta>=0?"up":"dn"}">${x.delta==null?"--":f(x.delta,2)}</td>`:'<td colspan=5 class="mu" style="text-align:center">--</td>';
+  $("#ocb").innerHTML=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px">
+   ${card("Put/Call (open interest)",n(s.pcr_oi,2),s.pcr_oi>1.2?"dn":s.pcr_oi<.7?"up":"")}${card("Put/Call (volume)",n(s.pcr_vol,2))}${card("Max pain",n(s.max_pain,2))}
+   ${card("Call wall (resistance)",s.call_wall.map(x=>f(x,0)).join(" · ")||"--","dn")}${card("Put wall (support)",s.put_wall.map(x=>f(x,0)).join(" · ")||"--","up")}
+   ${card("ATM implied vol",s.atm_iv?f(s.atm_iv,1)+"%":"--")}${card("IV skew (put − call)",s.skew==null?"--":(s.skew>=0?"+":"")+f(s.skew,1)+" pts")}${card("Expected move (1σ)",s.move?"±"+f(s.move,2):"--")}</div>
+   <div class="card"><h3>What the chain says</h3><ul style="margin:0;padding-left:16px">${d.notes.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></div>
+   <div class="card" style="overflow-x:auto"><h3>Chain (within ±15% of price)</h3><table style="font-size:12px;min-width:760px"><tr class="mu"><td colspan="5" style="text-align:center;border-bottom:1px solid var(--g)">CALLS</td><td></td><td colspan="5" style="text-align:center;border-bottom:1px solid var(--r)">PUTS</td></tr>
+   <tr class="mu"><td style="text-align:right">Last</td><td style="text-align:right">IV</td><td style="text-align:right">Vol</td><td style="text-align:right">OI</td><td style="text-align:right">Delta</td><td style="text-align:center">Strike</td><td style="text-align:right">Last</td><td style="text-align:right">IV</td><td style="text-align:right">Vol</td><td style="text-align:right">OI</td><td style="text-align:right">Delta</td></tr>
+   ${d.rows.map(r=>`<tr style="${r.strike==d.atm?"background:#58a6ff22;":""}${r.call&&r.call.itm?"":""}">${cell(r.call,"c")}<td style="text-align:center;font-weight:700;background:#ffffff08">${f(r.strike,r.strike%1?2:0)}</td>${cell(r.put,"p")}</tr>`).join("")}</table>
+   <div class="mu" style="font-size:11px;margin-top:6px">Highlighted row = at-the-money. OI bars show open interest. IV and delta are computed with Black-Scholes when Yahoo's own value is missing (common outside market hours). Data is delayed Yahoo Finance data; open interest updates once a day. Educational information, not advice.</div></div>`;
+ }catch(e){$("#ocm").textContent="";$("#ocb").innerHTML=`<div class="card"><b class="dn">⚠ ${esc(e.message)}</b></div>`}}
+$("#oc").onclick=()=>loadChain();$("#occ").onclick=()=>$("#ocp").style.display="none";$("#oce").onchange=e=>loadChain(e.target.value);
 async function runAnalysis(){$("#fap").style.display="block";$("#fat").textContent="Full analysis · "+cur;$("#fmsg").textContent="Analysing… (fetching prices, fundamentals, news, global markets)";$("#fab").innerHTML="";
  try{const d=await api("/api/analysis?symbol="+encodeURIComponent(cur));$("#fmsg").textContent="Generated "+d.generated+" · "+d.region;
   const col=d.score>=15?"var(--g)":d.score<=-15?"var(--r)":"var(--y)";const p=d.plan,cu=d.currency||"";
@@ -361,7 +396,7 @@ async function runAnalysis(){$("#fap").style.display="block";$("#fat").textConte
    <div class="mu" style="font-size:11px;margin:6px 0 30px">Automated, rules-based screen using public data (Yahoo Finance, StockTwits). Sentiment uses a keyword model, not human reading. Weights: chart 17%, financial 15%, company 11%, breakout 10%, valuation 10%, time-series 9%, global 8%, domestic 8%, news 6%, social 3%, options Greeks 3% (Greeks are shown for reference and only scored when a real option chain exists) (missing data is excluded and weights re-normalised). Valuation: intrinsic = earnings/cash-flow DCF and Graham formula; extrinsic = market multiple (22× India, 20× US forward EPS) and analyst target. These are simple models, so fast-growing or asset-light companies often look overvalued. This is educational information, not investment advice — verify independently and use a stop-loss.</div>`}
  catch(e){$("#fmsg").textContent="⚠ "+e.message}}
 $("#fa").onclick=runAnalysis;$("#fcl").onclick=()=>$("#fap").style.display="none";
-document.addEventListener("keydown",e=>{if(e.key=="Escape")$("#fap").style.display="none"});
+document.addEventListener("keydown",e=>{if(e.key=="Escape"){const fx=document.querySelector(".fsx");if(fx){toggleFs(fx,false);return}$("#fap").style.display="none";$("#ocp").style.display="none"}});
 
 /* order-flow neural network */
 let OF=null,OFt=null,OFraf=null,OFpaused=false,nodes=[],edges=[],parts=[],pulses=[],seen=new Set(),hover=null,first=true;
