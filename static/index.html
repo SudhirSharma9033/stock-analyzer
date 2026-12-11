@@ -64,7 +64,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;border-bottom:1px sol
 </style></head><body>
 <header>
  <h1>📈 Live<span>Stock</span>Analyzer</h1>
- <div id="sw"><input id="q" placeholder="Search symbol / company… (e.g. TSLA, RELIANCE.NS)" size="34" autocomplete="off"><div id="sr"></div></div>
+ <div id="sw"><input id="q" placeholder="Search Indian stock… (e.g. RELIANCE, TCS, HDFC Bank)" size="34" autocomplete="off"><div id="sr"></div></div>
  <select id="tf"></select>
  <div class="tools" id="type"><button data-t="candle" class="on">Candles</button><button data-t="line">Line</button></div>
  <button id="live" class="on"><span class="dot live"></span>Live</button>
@@ -125,8 +125,9 @@ const $=s=>document.querySelector(s);
 const TFS={"1m · 1d":["1m","1d"],"1m · 5d":["1m","5d"],"5m · 5d":["5m","5d"],"15m · 1mo":["15m","1mo"],"1h · 3mo":["60m","3mo"],"1D · 1y":["1d","1y"],"1D · 5y":["1d","5y"],"1W · max":["1wk","max"]};
 for(const k in TFS)$("#tf").add(new Option(k,k));$("#tf").value="5m · 5d";
 const ST=JSON.parse(localStorage.getItem("sa")||"{}");
-let wl=ST.wl||["AAPL","MSFT","NVDA","TSLA","AMZN","GOOGL","^GSPC","BTC-USD","RELIANCE.NS"];
-let alerts=ST.alerts||[];let cur=ST.cur||"AAPL";let bars=[],meta={},ctype="candle",timer=null,offset=0;
+const isIn=x=>/\.(NS|BO)$/.test(x)||/^\^(NSE|BSE|CNX|INDIA)/.test(x);
+let wl=(ST.wl||[]).filter(isIn);if(!wl.length)wl=["^NSEI","^NSEBANK","RELIANCE.NS","TCS.NS","HDFCBANK.NS","INFY.NS","ICICIBANK.NS","SBIN.NS"];
+let alerts=ST.alerts||[];let cur=isIn(ST.cur||"")?ST.cur:"RELIANCE.NS";let bars=[],meta={},ctype="candle",timer=null,offset=0;
 const OV={sma20:{on:1,l:"SMA 20",c:"#e3b341"},sma50:{on:1,l:"SMA 50",c:"#58a6ff"},ema21:{on:0,l:"EMA 21",c:"#d2a8ff"},bb:{on:0,l:"Bollinger",c:"#8b949e"},vwap:{on:0,l:"VWAP",c:"#ff9bce"},vol:{on:1,l:"Volume",c:""},bo:{on:1,l:"Breakout zone",c:"#f78166"}};
 const save=()=>localStorage.setItem("sa",JSON.stringify({wl,alerts,cur}));
 const f=(n,d=2)=>n==null||isNaN(n)?"--":Number(n).toLocaleString(undefined,{minimumFractionDigits:d,maximumFractionDigits:d});

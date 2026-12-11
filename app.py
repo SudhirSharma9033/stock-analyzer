@@ -48,13 +48,27 @@ def parse_chart(sym, interval, rng):
         bars.append({"time": t, "open": o, "high": h, "low": l, "close": c, "volume": v or 0})
     return res["meta"], bars
 
+def is_in(sym):
+    sym = (sym or "").upper()
+    return sym.endswith((".NS", ".BO")) or sym.startswith(("^NSE", "^BSE", "^CNX", "^INDIA"))
+
+@app.before_request
+def india_only():
+    if request.path in ("/api/chart", "/api/news", "/api/analysis", "/api/optionchain", "/api/valuation"):
+        syms = request.args.get("symbol") or request.args.get("symbols") or ""
+        if syms and not all(is_in(x) for x in syms.split(",") if x.strip()):
+            return jsonify(error="Only Indian (NSE/BSE) stocks are supported, e.g. RELIANCE.NS, TCS.NS, ^NSEI"), 400
+    elif request.path == "/api/quotes":
+        if request.args.get("symbols") and not all(is_in(x) for x in request.args["symbols"].split(",") if x.strip()):
+            return jsonify(error="Only Indian (NSE/BSE) stocks are supported"), 400
+
 @app.route("/")
 def index():
     return send_from_directory("static", "index.html")
 
 @app.route("/api/chart")
 def chart():
-    sym = request.args.get("symbol", "AAPL").upper()
+    sym = request.args.get("symbol", "RELIANCE.NS").upper()
     try:
         meta, bars = parse_chart(sym, request.args.get("interval", "5m"), request.args.get("range", "5d"))
     except Exception as e:
@@ -85,15 +99,15 @@ def quotes():
 def search():
     q = request.args.get("q", "")
     try:
-        d = yget("/v1/finance/search", {"q": q, "quotesCount": 8, "newsCount": 0}, ttl=30)
+        d = yget("/v1/finance/search", {"q": q, "quotesCount": 25, "newsCount": 0}, ttl=30)
     except Exception as e:
         return jsonify(error=str(e)), 502
     return jsonify([{"symbol": x["symbol"], "name": x.get("shortname") or x.get("longname", ""),
-                     "exch": x.get("exchDisp", "")} for x in d.get("quotes", []) if x.get("symbol")])
+                     "exch": x.get("exchDisp", "")} for x in d.get("quotes", []) if x.get("symbol") and is_in(x["symbol"])][:8])
 
 @app.route("/api/news")
 def news():
-    sym = request.args.get("symbol", "AAPL")
+    sym = request.args.get("symbol", "RELIANCE.NS")
     try:
         d = yget("/v1/finance/search", {"q": sym, "quotesCount": 0, "newsCount": 10}, ttl=60)
     except Exception as e:
@@ -102,11 +116,7 @@ def news():
                      "time": n.get("providerPublishTime")} for n in d.get("news", [])])
 
 
-US = {
- "DOW JONES 30": "AAPL AMGN AMZN AXP BA CAT CRM CSCO CVX DIS GS HD HON IBM JNJ JPM KO MCD MMM MRK MSFT NKE NVDA PG SHW TRV UNH V VZ WMT".split(),
- "US TOP 50": "AAPL MSFT NVDA GOOGL AMZN META AVGO TSLA BRK-B LLY JPM V WMT XOM UNH MA ORCL COST HD PG JNJ NFLX BAC ABBV CRM KO CVX AMD TMUS MRK PEP ADBE LIN WFC CSCO MCD ACN ABT DIS TMO GE IBM QCOM CAT INTU TXN AMAT UBER PLTR NOW".split(),
- "CRYPTO TOP 10": "BTC-USD ETH-USD XRP-USD BNB-USD SOL-USD DOGE-USD ADA-USD TRX-USD AVAX-USD LINK-USD".split(),
-}
+US = {}  # US/crypto lists removed: this app is India-only
 # Official NSE constituent lists (fetched live): display name -> file slug
 INDIA = {
  "NIFTY 50": "nifty50", "NIFTY NEXT 50": "niftynext50", "NIFTY 100": "nifty100", "NIFTY 200": "nifty200",
@@ -140,7 +150,7 @@ def india_members(name):
 
 @app.route("/api/indices")
 def indices():
-    return jsonify({"India (NSE)": list(INDIA), "Global": list(US)})
+    return jsonify({"India (NSE)": list(INDIA)})
 
 @app.route("/api/index")
 def index_rank():
