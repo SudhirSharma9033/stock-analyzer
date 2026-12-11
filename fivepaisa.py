@@ -160,6 +160,41 @@ def yahoo_chart(ysym, params):
     except Exception as ex:
         _fail("%s: %s" % (ysym, ex)); return None
 
+OPT_NAMES = {"^NSEI": "NIFTY", "^NSEBANK": "BANKNIFTY"}
+
+def option_symbol(ysym):
+    if ysym in OPT_NAMES: return OPT_NAMES[ysym]
+    if ysym.endswith(".NS"): return ysym[:-3]
+    return None
+
+def option_chain(ysym, want=None):
+    """NSE option chain from 5paisa in a Yahoo-like shape: (spot, [expiry epoch s], chosen expiry, calls, puts). Raises ValueError with a user message."""
+    import re
+    if not active(): raise ValueError("5paisa is not logged in: an admin must click the 5paisa button and enter the TOTP")
+    name = option_symbol(ysym)
+    if not name: raise ValueError("Option chains need an NSE symbol (e.g. RELIANCE.NS, ^NSEI)")
+    c = _state["client"]; _throttle()
+    ex = c.get_expiry("N", name)
+    exps = sorted(int(re.search(r"\d+", x["ExpiryDate"]).group()) // 1000 for x in (ex or {}).get("Expiry") or [])
+    if not exps: raise ValueError("No listed options for %s on NSE" % name)
+    spot = ((ex.get("lastrate") or [{}])[0]).get("LTP")
+    if ysym in OPT_NAMES:
+        q = (_state["client"].fetch_market_feed([{"Exch": "N", "ExchType": "C", "Symbol": "NIFTY" if ysym == "^NSEI" else "NIFTY BANK"}]) or {}).get("Data") or []
+        spot = (q[0].get("LastRate") if q else None) or spot
+    if not spot: raise ValueError("No spot price for %s" % name)
+    pick = min(exps, key=lambda e: abs(e - want)) if want else exps[0]
+    _throttle()
+    r = c.get_option_chain("N", name, pick * 1000)
+    calls, puts = [], []
+    for o in (r or {}).get("Options") or []:
+        row = {"strike": float(o["StrikeRate"]), "lastPrice": o.get("LastRate") or None, "bid": None, "ask": None,
+               "openInterest": o.get("OpenInterest") or 0, "volume": o.get("Volume") or 0,
+               "percentChange": ((o["LastRate"] / o["PreviousClose"] - 1) * 100) if o.get("LastRate") and o.get("PreviousClose") else None}
+        row["inTheMoney"] = (row["strike"] < spot) if o.get("CPType") == "CE" else (row["strike"] > spot)
+        (calls if o.get("CPType") == "CE" else puts).append(row)
+    if not calls and not puts: raise ValueError("5paisa returned no option rows for %s" % name)
+    return spot, exps, pick, calls, puts
+
 def register(app):
     from flask import session
     restore()

@@ -522,16 +522,23 @@ def register(app, yget, S):
     @app.route("/api/optionchain")
     def optionchain():
         sym = request.args.get("symbol", "").upper(); want = request.args.get("expiry", type=int)
-        if is_india(sym): return jsonify(error="Yahoo Finance has no listed-option data for Indian (NSE/BSE) symbols. Option chains are available for US stocks and ETFs, e.g. AAPL, TSLA, SPY."), 404
-        base = f"https://query1.finance.yahoo.com/v7/finance/options/{quote(sym)}"
-        try:
-            cr = get_crumb()
-            if not cr: return jsonify(error="Yahoo is not issuing a data key to this server right now (rate-limited). Try again in a few minutes."), 503
-            j = S.get(base, params={"crumb": cr, **({"date": want} if want else {})}, timeout=12).json()["optionChain"]["result"]
-            if not j or not j[0].get("expirationDates"): return jsonify(error=f"No listed options for {sym}"), 404
-            o = j[0]; spot = o["quote"].get("regularMarketPrice"); exps = o["expirationDates"]; ch = o["options"][0]
-        except Exception as e: return jsonify(error=f"Option data unavailable: {e}"), 502
-        now = time.time(); T = max((ch["expirationDate"] - now) / 86400, .5) / 365; r = .043
+        if is_india(sym):  # NSE options come from 5paisa (Yahoo has none)
+            import fivepaisa
+            try:
+                spot, exps, pick, calls, puts = fivepaisa.option_chain(sym, want)
+            except ValueError as e: return jsonify(error=str(e)), 404
+            except Exception as e: return jsonify(error=f"5paisa option data unavailable: {e}"), 502
+            ch = {"expirationDate": pick, "calls": calls, "puts": puts}
+        else:
+            base = f"https://query1.finance.yahoo.com/v7/finance/options/{quote(sym)}"
+            try:
+                cr = get_crumb()
+                if not cr: return jsonify(error="Yahoo is not issuing a data key to this server right now (rate-limited). Try again in a few minutes."), 503
+                j = S.get(base, params={"crumb": cr, **({"date": want} if want else {})}, timeout=12).json()["optionChain"]["result"]
+                if not j or not j[0].get("expirationDates"): return jsonify(error=f"No listed options for {sym}"), 404
+                o = j[0]; spot = o["quote"].get("regularMarketPrice"); exps = o["expirationDates"]; ch = o["options"][0]
+            except Exception as e: return jsonify(error=f"Option data unavailable: {e}"), 502
+        now = time.time(); T = max((ch["expirationDate"] - now) / 86400, .5) / 365; r = .07 if is_india(sym) else .043
         strikes = sorted({c["strike"] for c in ch["calls"]} | {p["strike"] for p in ch["puts"]})
         cm = {c["strike"]: c for c in ch["calls"]}; pm = {p["strike"]: p for p in ch["puts"]}
         def side(x, call):
