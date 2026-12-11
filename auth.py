@@ -58,6 +58,7 @@ def register(app):
         json.dump(d, open(DATA, "w", encoding="utf8"), indent=1); return persist()
     for n, u in d["users"].items(): u.setdefault("role", "admin" if n == "admin" else "user")
     role = lambda: d["users"].get(session.get("user"), {}).get("role")
+    app.config["IS_ADMIN"] = lambda: role() == "admin"
     def admin_only():
         if role() != "admin": return jsonify(error="Admin access required"), 403
 

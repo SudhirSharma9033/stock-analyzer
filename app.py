@@ -3,6 +3,7 @@ import time
 from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
 import requests
+import fivepaisa
 from flask import Flask, jsonify, request, send_from_directory
 
 app = Flask(__name__, static_folder="static", static_url_path="")
@@ -16,6 +17,12 @@ def yget(path, params, ttl=3):
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < ttl:
         return hit[1]
+    if path.startswith("/v8/finance/chart/"):  # Indian symbols: use 5paisa when logged in, else fall through to Yahoo
+        from urllib.parse import unquote
+        d = fivepaisa.yahoo_chart(unquote(path.rsplit("/", 1)[1]), params)
+        if d:
+            _cache[key] = (time.time(), d)
+            return d
     last = None
     for h in HOSTS:
         try:
@@ -55,7 +62,7 @@ def chart():
     return jsonify(meta={k: meta.get(k) for k in (
         "symbol", "longName", "shortName", "currency", "exchangeName", "regularMarketPrice",
         "chartPreviousClose", "previousClose", "regularMarketDayHigh", "regularMarketDayLow",
-        "regularMarketVolume", "fiftyTwoWeekHigh", "fiftyTwoWeekLow", "gmtoffset")}, bars=bars)
+        "regularMarketVolume", "fiftyTwoWeekHigh", "fiftyTwoWeekLow", "gmtoffset", "dataSource")}, bars=bars)
 
 @app.route("/api/quotes")
 def quotes():
@@ -241,6 +248,7 @@ def scan():
 
 import auth
 auth.register(app)
+fivepaisa.register(app)
 import analysis, orderflow
 orderflow.register(app, yget, lambda n: members_of(n))
 analysis.register(app, yget, S)

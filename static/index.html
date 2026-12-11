@@ -480,4 +480,14 @@ $("#ut").onclick=async e=>{const d=e.target.dataset;try{
  if(d.del&&confirm("Delete user "+d.del+"?")){await ujson("/api/users/"+encodeURIComponent(d.del),"DELETE");umsg("Deleted "+d.del);loadUsers()}
  if(d.reset){const p=prompt("New password for "+d.reset+" (min 8):");if(p){await ujson("/api/users/"+encodeURIComponent(d.reset)+"/password","POST",{password:p});umsg("Password reset for "+d.reset)}}}catch(x){umsg("⚠ "+x.message,1)}};
 ui();pick(cur);loop();
-</script></body></html>
+</script><script>
+/* 5paisa data source status + admin TOTP login */
+(function(){const h=document.querySelector("header");if(!h)return;const b=document.createElement("button");b.id="fpb";b.style.borderColor="#3fb950";b.textContent="5paisa …";h.appendChild(b);
+async function st(){try{const r=await fetch("/api/5paisa/status");const j=await r.json();if(!j.configured){b.style.display="none";return}
+b.style.display="";b.textContent=j.active?"🟢 5paisa live":"⚪ 5paisa off";b.title=j.active?("Indian stocks use 5paisa data. Session ends in ~"+Math.round(j.expires_in/60)+" min"):("Using Yahoo for Indian stocks. Click to log in to 5paisa. "+(j.error||""));}catch(e){}}
+b.onclick=async()=>{const t=prompt("5paisa login (admin only).
+Enter the current 6-digit TOTP from your authenticator app:");if(!t)return;
+try{const r=await fetch("/api/5paisa/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({totp:t.trim()})});const j=await r.json();alert(r.ok?"5paisa connected. Indian stocks now use 5paisa data.":(j.error||"Login failed"));}catch(e){alert("Login failed")}st()};
+st();setInterval(st,60000)})();
+</script>
+</body></html>
