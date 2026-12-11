@@ -523,4 +523,59 @@ window.fpLogin=b.onclick=async()=>{const t=prompt("5paisa login (admin only). En
 try{const r=await fetch("/api/5paisa/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({totp:t.trim()})});const j=await r.json();alert(r.ok?"5paisa connected. Indian stocks now use 5paisa data.":(j.error||"Login failed"));if(r.ok&&document.getElementById("ocp").style.display=="block")loadChain();}catch(e){alert("Login failed")}st()};
 st();setInterval(st,60000)})();
 </script>
+<script>
+/* 💼 Risk Manager: position sizing, capital reserve, portfolio tracker, edge check and survival simulator.
+   Techniques from Option Alpha "Trade Size & Capital Reserves": 1-5% risk per trade, size by total position risk,
+   don't take trades that can't be sized, deploy at most 50-60% of equity, keep the rest as cash reserve,
+   undefined-risk margin can expand ~150%, prefer defined risk, many small high-probability trades, streak odds. */
+(function(){
+const RM=Object.assign({eq:500000,risk:2,cap:50,stress:1.5,pos:[],win:70,rr:.3,tpy:100},JSON.parse(localStorage.getItem("rm")||"{}"));
+const save=()=>localStorage.setItem("rm",JSON.stringify(RM)),money=v=>"₹"+f(v,0),pc=(v,d=1)=>f(v,d)+"%";
+const host=document.createElement("div");host.id="rmp";host.style.cssText="display:none;position:fixed;inset:0;background:var(--bg);z-index:60;padding:14px;overflow:auto";document.body.appendChild(host);
+const btn=document.createElement("button");btn.id="rmb";btn.textContent="💼 Risk Manager";btn.style.borderColor="#d29922";(document.getElementById("rk")||document.querySelector("header").lastChild).after(btn);
+btn.onclick=()=>{host.style.display="block";paint()};document.addEventListener("keydown",e=>{if(e.key=="Escape")host.style.display="none"});
+const inp=(id,v,mn,mx,st,w=90)=>`<input id="${id}" type="number" value="${v}" min="${mn}" max="${mx}" step="${st}" style="width:${w}px">`;
+function rng(seed){return()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function sim(p,rr,r,T,N=1500){const R=rng(12345),fin=[],dd=[];for(let i=0;i<N;i++){let e=1,pk=1,m=0;for(let t=0;t<T;t++){e+=R()<p?e*r*rr:-e*r;if(e>pk)pk=e;const d=1-e/pk;if(d>m)m=d}fin.push(e);dd.push(m)}
+ fin.sort((a,b)=>a-b);dd.sort((a,b)=>a-b);const q=(a,x)=>a[Math.min(a.length-1,Math.floor(x*a.length))];
+ return{med:q(fin,.5)-1,lo:q(fin,.05)-1,hi:q(fin,.95)-1,ddm:q(dd,.5),p30:dd.filter(x=>x>=.3).length/N,p50:dd.filter(x=>x>=.5).length/N,ruin:fin.filter(x=>x<.5).length/N}}
+const odds=(p,n)=>{const q=Math.pow(Math.max(0,1-p),n);return q>0?"1 in "+Math.round(1/q).toLocaleString():"never"};
+function paint(){
+ const eq=Math.max(0,+RM.eq||0),rp=+RM.risk||0,cap=+RM.cap,R=eq*rp/100,P=RM.pos;
+ const dep=P.reduce((a,x)=>a+x.risk,0),stressed=P.reduce((a,x)=>a+x.risk*(x.type=="undef"?+RM.stress||1.5:1),0),depP=eq?dep/eq*100:0,stP=eq?stressed/eq*100:0;
+ const zone=rp>5?["dn","Above 5%: too big. The lesson: if a trade can't be sized to 1–5% risk, don't make it."]:rp>=4?["","4–5% only for very high implied-volatility trades where you have a clear edge."]:rp>=1?["up","1–3% is the zone for most trades."]:["dn","Under 1%: very small."];
+ const p=(+RM.win||0)/100,rr=+RM.rr||0,be=1/(1+rr)*100,ev=p*rr-(1-p),T=Math.max(1,Math.min(1000,+RM.tpy||100));
+ const maxPos=rp?Math.floor(cap/rp):0,sims=[1,2,3,5,10].map(r=>[r,sim(p,rr,r/100,T)]),mine=sim(p,rr,Math.max(rp,.1)/100,T);
+ host.innerHTML=`<div class="tools" style="margin-bottom:10px"><b style="font-size:16px">💼 Risk Manager: trade size &amp; capital reserve</b><button id="rmc">✕ Close</button><span class="mu">Based on the Option Alpha lesson "Trade Size &amp; Capital Reserves". Educational, not advice. Stays in your browser.</span></div>
+ <div class="card"><h3>1 · Your account rules</h3><div class="tools" style="flex-wrap:wrap;gap:10px"><label class="mu">Account equity ₹ ${inp("rmeq",eq,0,1e11,10000,120)}</label><label class="mu">Risk per trade % ${inp("rmrk",rp,.25,20,.25,64)}</label>
+  <label class="mu">Max deployed <select id="rmcp"><option value="50" ${cap==50?"selected":""}>50%</option><option value="60" ${cap==60?"selected":""}>60%</option></select></label><label class="mu">Margin stress (naked) × ${inp("rmst",RM.stress,1,3,.1,56)}</label></div>
+  <ul style="margin:8px 0 0;padding-left:16px;font-size:13px"><li><b>Max loss per trade:</b> ${money(R)} (${pc(rp)} of equity). <span class="${zone[0]}">${zone[1]}</span></li>
+   <li><b>Cash reserve to keep:</b> ${money(eq*(100-cap)/100)} (${100-cap}%). Max deployed ${money(eq*cap/100)}. With ${pc(rp)} per trade that is about <b>${maxPos}</b> positions at full allocation (the lesson's "5% × 20" idea: many small trades, never one big one).</li>
+   <li>Use <b>your own equity</b>, never borrowed margin. Size by the <b>total risk of the whole position</b> (all lots), not by contracts.</li></ul></div>
+ <div class="card"><h3>2 · Position size calculator</h3><div class="tools" style="flex-wrap:wrap;gap:10px"><label class="mu">Trade type <select id="rmty"><option value="def">Defined risk (spread / condor)</option><option value="undef" ${RM.ty=="undef"?"selected":""}>Undefined risk (naked / strangle)</option></select></label>
+  <label class="mu">Max loss <span id="rmlbl">${RM.ty=="undef"?"(margin held)":"(per lot)"}</span> ₹ ${inp("rmml",RM.ml||9000,1,1e9,100,110)}</label></div><div id="rmsz" style="margin-top:8px;font-size:13px"></div></div>
+ <div class="card"><h3>3 · Portfolio tracker</h3><div class="tools" style="flex-wrap:wrap;gap:8px"><input id="rmsy" placeholder="Symbol / note" size="14" style="width:130px"><select id="rmpt"><option value="def">Defined</option><option value="undef">Undefined</option></select>
+  <label class="mu">Total risk / margin ₹ ${inp("rmpr","",0,1e10,100,110)}</label><button id="rmad">+ Add position</button></div>
+  <table style="font-size:12px;margin-top:8px;min-width:520px"><tr class="mu"><td>Position</td><td>Type</td><td style="text-align:right">Risk / margin</td><td style="text-align:right">% of equity</td><td>Check</td><td></td></tr>
+  ${P.map((x,i)=>{const pp=eq?x.risk/eq*100:0;return `<tr><td>${esc(x.sym||"—")}</td><td>${x.type=="undef"?"Undefined":"Defined"}</td><td style="text-align:right">${money(x.risk)}</td><td style="text-align:right">${pc(pp)}</td><td class="${pp>5?"dn":"up"}">${pp>5?"Over 5%: oversized":pp>3?"High (4–5% zone)":"OK"}</td><td><button data-rm="${i}">✕</button></td></tr>`}).join("")||'<tr><td colspan="6" class="mu">No positions yet. Add the trades you hold to see your deployed capital and reserve.</td></tr>'}</table>
+  <ul style="margin:8px 0 0;padding-left:16px;font-size:13px"><li>Deployed: <b class="${depP>cap?"dn":"up"}">${money(dep)} (${pc(depP)})</b> of the ${cap}% limit → room left <b>${money(Math.max(0,eq*cap/100-dep))}</b>. Cash reserve now: <b>${money(eq-dep)} (${pc(100-depP)})</b>.</li>
+   <li>If naked-trade margin expands ×${RM.stress}: deployed becomes <b class="${stP>cap?"dn":"up"}">${pc(stP)}</b>${stP>cap?" — over your limit, reduce size or convert to defined risk (buy wings).":"."}</li>
+   <li>Positions held: ${P.length}; largest: ${P.length?pc(Math.max(...P.map(x=>x.risk))/eq*100):"--"} of equity.</li></ul></div>
+ <div class="card"><h3>4 · Edge check &amp; survival simulator</h3><div class="tools" style="flex-wrap:wrap;gap:10px"><label class="mu">Win rate % ${inp("rmwn",RM.win,1,99,1,60)}</label><label class="mu">Reward per ₹1 risked ${inp("rmrr",RM.rr,.01,20,.05,70)}</label><label class="mu">Trades per year ${inp("rmtp",T,1,1000,10,70)}</label></div>
+  <ul style="margin:8px 0;padding-left:16px;font-size:13px"><li>Break-even win rate for this reward/risk: <b>${pc(be)}</b>. Expected value per ₹1 risked: <b class="${ev>0?"up":"dn"}">${ev>=0?"+":""}${f(ev,3)}</b>${ev<=0?" — <span class='dn'>negative edge: no position size can make this profitable. Fix the strategy first.</span>":""}</li>
+   <li>Each trade risks ${pc(rp)}, so expected gain ≈ <b>${pc(rp*ev)}</b> of account per trade → about <b>${pc(rp*ev*T,0)}</b> a year before fees (sequential trades).</li>
+   <li>A losing streak at ${pc(p*100,0)} win rate: 3 in a row ${odds(p,3)}, 5 in a row ${odds(p,5)}, 10 in a row ${odds(p,10)}. Ten straight losses at ${pc(rp)} costs about ${pc((1-Math.pow(1-rp/100,10))*100)} of the account; at 10% risk it would cost ${pc((1-Math.pow(.9,10))*100)}.</li>
+   <li>Your setting (${pc(rp)}/trade, ${T} trades): median result <b>${pc(mine.med*100,0)}</b>, bad case (5th pct) ${pc(mine.lo*100,0)}, median worst drawdown ${pc(mine.ddm*100,0)}, chance of a 30%+ drawdown ${pc(mine.p30*100,0)}.</li></ul>
+  <table style="font-size:12px;min-width:560px"><tr class="mu"><td>Risk per trade</td><td style="text-align:right">Median year</td><td style="text-align:right">Bad case (5%)</td><td style="text-align:right">Good case (95%)</td><td style="text-align:right">Median max drawdown</td><td style="text-align:right">Chance of 30%+ drawdown</td><td style="text-align:right">Chance of losing half</td></tr>
+  ${sims.map(([r,x])=>`<tr style="${r==rp?"background:#58a6ff22":""}"><td>${r}% ${r<=3?"✔ zone":r<=5?"(high-IV only)":"✖ oversized"}</td><td style="text-align:right" class="${x.med>=0?"up":"dn"}">${pc(x.med*100,0)}</td><td style="text-align:right" class="${x.lo>=0?"up":"dn"}">${pc(x.lo*100,0)}</td><td style="text-align:right">${pc(x.hi*100,0)}</td><td style="text-align:right">${pc(x.ddm*100,0)}</td><td style="text-align:right">${pc(x.p30*100,0)}</td><td style="text-align:right">${pc(x.ruin*100,1)}</td></tr>`).join("")}</table>
+  <div class="mu" style="font-size:11px;margin-top:6px">1,500 simulated years with a fixed % of current equity risked per trade, trades one after another (no overlap, no fees or slippage). It shows why the lesson says blown accounts come from oversizing, not from losing streaks. Sizing protects and compounds a real edge; it cannot create one. Use your own tracked win rate and reward/risk, not hopes.</div></div>`;
+ const on=(id,fn)=>{const e=document.getElementById(id);if(e)e.onchange=fn},num=(id,k)=>on(id,()=>{RM[k]=+document.getElementById(id).value;save();paint()});
+ num("rmeq","eq");num("rmrk","risk");num("rmst","stress");num("rmml","ml");num("rmwn","win");num("rmrr","rr");num("rmtp","tpy");on("rmcp",()=>{RM.cap=+$("#rmcp").value;save();paint()});on("rmty",()=>{RM.ty=$("#rmty").value;save();paint()});
+ $("#rmc").onclick=()=>host.style.display="none";
+ const ml=+RM.ml||9000,mult=RM.ty=="undef"?(+RM.stress||1.5):1,per=ml*mult,lots=per>0?Math.floor(R/per):0,lp=eq?per/eq*100:0;
+ $("#rmsz").innerHTML=lp>5?`<b class="dn">Don't make this trade: one lot risks ${pc(lp)} of equity (over 5%). Narrow the spread or skip it.</b>`:lots<1?`<b class="dn">Too big for ${pc(rp)} risk: one lot = ${money(per)} (${pc(lp)}). Narrow the spread, ${RM.ty=="undef"?"convert to defined risk by buying wings, ":""}or accept up to 5% only on very high-IV trades.</b>`:`Max <b class="up">${lots} lot${lots>1?"s":""}</b> → total risk ${money(lots*per)} (${pc(lots*per/eq*100)} of equity), within your ${money(R)} limit. ${RM.ty=="undef"?"Counted at margin × "+RM.stress+" in case margin expands. Naked trades suit larger accounts; defined risk is safer.":""}`;
+ on("rmpr",()=>{});$("#rmad").onclick=()=>{const r=+$("#rmpr").value;if(!(r>0))return alert("Enter the total risk or margin in ₹");RM.pos.push({sym:$("#rmsy").value.trim(),type:$("#rmpt").value,risk:r});save();paint()};
+ host.querySelectorAll("[data-rm]").forEach(b=>b.onclick=()=>{RM.pos.splice(+b.dataset.rm,1);save();paint()})}
+})();
+</script>
 </body></html>
