@@ -115,6 +115,7 @@ def _code(sym):
 def yahoo_chart(ysym, params):
     """Build a Yahoo-v8-shaped chart response from 5paisa. Returns None to let the caller use Yahoo."""
     try:
+        ensure()
         if not active(): return None
         interval = _INTERVALS.get(params.get("interval", "1d"))
         if not interval: return None
@@ -170,6 +171,7 @@ def option_symbol(ysym):
 def option_chain(ysym, want=None):
     """NSE option chain from 5paisa in a Yahoo-like shape: (spot, [expiry epoch s], chosen expiry, calls, puts). Raises ValueError with a user message."""
     import re
+    ensure()
     if not active(): raise ValueError("5paisa is not logged in: an admin must click the 5paisa button and enter the TOTP")
     name = option_symbol(ysym)
     if not name: raise ValueError("Option chains need an NSE symbol (e.g. RELIANCE.NS, ^NSEI)")
@@ -195,12 +197,55 @@ def option_chain(ysym, want=None):
     if not calls and not puts: raise ValueError("5paisa returned no option rows for %s" % name)
     return spot, exps, pick, calls, puts
 
+def totp_now(secret):
+    """RFC 6238 TOTP (stdlib only) so the server can log in by itself when FIVEPAISA_TOTP_SECRET is set."""
+    import hmac, hashlib, struct
+    sec = secret.replace(" ", "").upper()
+    key = base64.b32decode(sec + "=" * (-len(sec) % 8))
+    h = hmac.new(key, struct.pack(">Q", int(time.time() // 30)), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return "%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7fffffff) % 1000000)
+
+_auto = {"last": 0}
+def ensure():
+    """Optional hands-free login: needs FIVEPAISA_TOTP_SECRET (the key shown next to the authenticator QR code)."""
+    sec = _env().get("FIVEPAISA_TOTP_SECRET")
+    if not sec or active() or not configured() or time.time() - _auto["last"] < 90: return
+    _auto["last"] = time.time()
+    try: login(totp_now(sec))
+    except Exception as ex: _state["error"] = "auto-login failed: %s" % ex
+
+def account_equity():
+    """Best-effort account balance from 5paisa (None when the API returns nothing)."""
+    try:
+        m = _state["client"].margin()
+        row = m[0] if isinstance(m, list) and m else (m if isinstance(m, dict) else {})
+        for k in ("NetAvailableMargin", "AvailableMargin", "Ledger", "TotalBalance"):
+            v = row.get(k) if isinstance(row, dict) else None
+            if isinstance(v, (int, float)) and v > 0: return float(v)
+    except Exception:
+        pass
+    return None
+
 def register(app):
     from flask import session
     restore()
+    def _loop():
+        while True:
+            try: ensure()
+            except Exception: pass
+            time.sleep(60)
+    threading.Thread(target=_loop, daemon=True).start()
+
+    @app.route("/api/5paisa/account")
+    def fp_account():
+        if not app.config.get("IS_ADMIN", lambda: False)(): return jsonify(error="Admin access required"), 403
+        ensure()
+        return jsonify(equity=account_equity() if active() else None)
 
     @app.route("/api/5paisa/status")
     def fp_status():
+        ensure()
         left = max(0, int(_state["exp"] - time.time()))
         return jsonify(configured=configured(), active=active(), expires_in=left if _state["client"] else 0,
                        error=_state["error"], source="5paisa" if active() else "yahoo")
