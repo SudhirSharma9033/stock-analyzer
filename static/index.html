@@ -381,7 +381,7 @@ async function loadChain(exp){$("#ocp").style.display="block";$("#oct").textCont
    <tr class="mu"><td style="text-align:right">Last</td><td style="text-align:right">IV</td><td style="text-align:right">Vol</td><td style="text-align:right">OI</td><td style="text-align:right">Delta</td><td style="text-align:center">Strike</td><td style="text-align:right">Last</td><td style="text-align:right">IV</td><td style="text-align:right">Vol</td><td style="text-align:right">OI</td><td style="text-align:right">Delta</td></tr>
    ${d.rows.map(r=>`<tr style="${r.strike==d.atm?"background:#58a6ff22;":""}${r.call&&r.call.itm?"":""}">${cell(r.call,"c")}<td style="text-align:center;font-weight:700;background:#ffffff08">${f(r.strike,r.strike%1?2:0)}</td>${cell(r.put,"p")}</tr>`).join("")}</table>
    <div class="mu" style="font-size:11px;margin-top:6px">Highlighted row = at-the-money. OI bars show open interest. IV and delta are computed with Black-Scholes when Yahoo's own value is missing (common outside market hours). Data is delayed Yahoo Finance data; open interest updates once a day. Educational information, not advice.</div></div>`;
- }catch(e){$("#ocm").textContent="";$("#ocb").innerHTML=`<div class="card"><b class="dn">⚠ ${esc(e.message)}</b></div>`}}
+ }catch(e){$("#ocm").textContent="";$("#ocb").innerHTML=`<div class="card"><b class="dn">⚠ ${esc(e.message)}</b>${/5paisa is not logged in/.test(e.message)?'<div style="margin-top:10px"><button onclick="fpLogin()" style="border-color:#3fb950;padding:8px 14px">🔑 Log in to 5paisa now (enter TOTP)</button></div>':""}</div>`}}
 $("#oc").onclick=()=>loadChain();$("#occ").onclick=()=>$("#ocp").style.display="none";$("#oce").onchange=e=>loadChain(e.target.value);
 async function runAnalysis(){$("#fap").style.display="block";$("#fat").textContent="Full analysis · "+cur;$("#fmsg").textContent="Analysing… (fetching prices, fundamentals, news, global markets)";$("#fab").innerHTML="";
  try{const d=await api("/api/analysis?symbol="+encodeURIComponent(cur));$("#fmsg").textContent="Generated "+d.generated+" · "+d.region;
@@ -483,12 +483,12 @@ $("#ut").onclick=async e=>{const d=e.target.dataset;try{
 ui();pick(cur);loop();
 </script><script>
 /* 5paisa data source status + admin TOTP login */
-(function(){const h=document.querySelector("header");if(!h)return;const b=document.createElement("button");b.id="fpb";b.style.borderColor="#3fb950";b.textContent="5paisa …";h.appendChild(b);
+(function(){const h=document.querySelector("header");if(!h)return;const b=document.createElement("button");b.id="fpb";b.style.borderColor="#3fb950";b.textContent="5paisa …";(document.getElementById("rk")||h.lastChild).after(b);
 async function st(){try{const r=await fetch("/api/5paisa/status");const j=await r.json();if(!j.configured){b.style.display="none";return}
 b.style.display="";b.textContent=j.active?"🟢 5paisa live":"⚪ 5paisa off";b.title=j.active?("Indian stocks use 5paisa data. Session ends in ~"+Math.round(j.expires_in/60)+" min"):("Using Yahoo for Indian stocks. Click to log in to 5paisa. "+(j.error||""));}catch(e){}}
-b.onclick=async()=>{const t=prompt("5paisa login (admin only).
+window.fpLogin=b.onclick=async()=>{const t=prompt("5paisa login (admin only).
 Enter the current 6-digit TOTP from your authenticator app:");if(!t)return;
-try{const r=await fetch("/api/5paisa/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({totp:t.trim()})});const j=await r.json();alert(r.ok?"5paisa connected. Indian stocks now use 5paisa data.":(j.error||"Login failed"));}catch(e){alert("Login failed")}st()};
+try{const r=await fetch("/api/5paisa/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({totp:t.trim()})});const j=await r.json();alert(r.ok?"5paisa connected. Indian stocks now use 5paisa data.":(j.error||"Login failed"));if(r.ok&&document.getElementById("ocp").style.display=="block")loadChain();}catch(e){alert("Login failed")}st()};
 st();setInterval(st,60000)})();
 </script>
 </body></html>
